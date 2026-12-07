@@ -10,6 +10,7 @@ export type BankRawTransaction = {
   counterparty: string;
   document?: string;
   externalId?: string;
+  sourceLine?: number;
 };
 
 export type BankLearnedRule = {

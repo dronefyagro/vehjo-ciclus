@@ -44,7 +44,8 @@ test("valida módulos, células, lotes e linhas antes de alterar a base", async 
   assert.match(recordsRoute, /SHEET_NAMES\.includes/);
   assert.match(recordsRoute, /normalizeCells\(payload\.values\)/);
   assert.match(recordsRoute, /normalizeRows\(payload\.rows\)/);
-  assert.match(recordsRoute, /validSheetRowIndex/);
+  assert.match(recordsRoute, /locateRecordById/);
+  assert.match(recordsRoute, /recordVersion/);
   assert.match(guard, /MAX_CELL_LENGTH = 2_000/);
   assert.match(guard, /MAX_COLUMNS = 26/);
 });
@@ -147,7 +148,7 @@ test("entrega ao usuário padrão somente a visão geral consolidada", async () 
 });
 
 test("permite cadastrar e administrar vários usuários com segurança", async () => {
-  const [screen, route, users] = await Promise.all([read("app/user-access-management.tsx"), read("app/api/admin/users/route.ts"), read("app/lib/platform-users.ts")]);
+  const [screen, route, users, revisions] = await Promise.all([read("app/user-access-management.tsx"), read("app/api/admin/users/route.ts"), read("app/lib/platform-users.ts"), read("app/lib/platform-user-records.ts")]);
   assert.match(screen, /Salvar e cadastrar outro/);
   assert.match(screen, /Usuários padrão/);
   assert.match(screen, /passwordConfirmation/);
@@ -155,8 +156,9 @@ test("permite cadastrar e administrar vários usuários com segurança", async (
   assert.match(route, /status: 409/);
   assert.match(route, /pelo menos um administrador ativo/);
   assert.match(users, /input\.existing\?\.source === "sheets"/);
-  assert.match(users, /Date\.parse\(candidate\.updatedAt \|\| candidate\.createdAt\)/);
-  assert.match(users, /candidateTime >= currentTime/);
+  assert.match(users, /latestUserRows/);
+  assert.match(revisions, /última linha é a revisão vigente/);
+  assert.match(route, /verifyPlatformUser\(username, password\)/);
 });
 
 test("importa notas fiscais em PDF e XML com conferência e deduplicação", async () => {
@@ -218,7 +220,9 @@ test("usa o identificador do banco para preservar lançamentos legítimos de mes
 
 test("mantém transferências e pagamentos de fatura no fluxo sem duplicar despesas", async () => {
   const [records, importer, ledger] = await Promise.all([read("app/api/records/route.ts"), read("app/bank-statement-importer.tsx"), read("app/lib/bank-import-ledger.ts")]);
-  assert.match(records, /"'Transferências'!A1:H10000"/);
+  assert.match(records, /readSheetRowsPaginated\(spreadsheetId, headers, "Transferências", "A", "H"\)/);
+  assert.doesNotMatch(records, /:clear/);
+  assert.match(records, /preserveCashFlowOnFailure/);
   assert.match(records, /sheet === "Transferências" \? await syncCashFlow|sheet === "Transferências"/);
   assert.match(records, /ensureBankImportLedgerSheet/);
   assert.match(importer, /bankImports/);

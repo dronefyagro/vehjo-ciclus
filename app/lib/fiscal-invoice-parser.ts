@@ -7,6 +7,10 @@ export type FiscalDocument = {
   type: string;
   accessKey: string;
   notes: string;
+  issuer: string;
+  issuerDocument: string;
+  series: string;
+  identityAmbiguous: boolean;
 };
 
 const cleanText = (value = "") => value.replace(/\s+/g, " ").trim();
@@ -85,6 +89,8 @@ export function parseFiscalPdfText(text: string, fileName: string): FiscalDocume
   const partyAddress = cleanText(first(partySection, [/Endere[cç]o\s+(.+?)(?=\s+E-mail)/i, /Endere[cç]o\s+E-mail\s+(.+?)(?=$)/i])).replace(/\s+-$/, "");
   const partyEmail = first(partySection, [/E-mail\s+([^\s]+@[^\s]+)/i]);
   const provider = providerIdentity.name || cleanText(first(providerSection, [/Nome\s*\/\s*Nome Empresarial\s+Munic[ií]pio\s*\/\s*Sigla UF\s+C[oó]digo IBGE\s*[|/]\s*CEP\s+(.+?)(?=\s+[A-ZÀ-Ú][a-zà-ú]+(?:\s+[A-ZÀ-Ú][a-zà-ú]+)*\s*\/\s*[A-Z]{2}\s+\d{2}\.\d{5})/i, /Nome\s*\/\s*Nome Empresarial\s+(.+?)(?=\s+Munic[ií]pio\s*\/\s*Sigla UF)/i]));
+  const providerDocument = first(providerSection, [/CNPJ\s*\/\s*CPF\s*\/\s*NIF\s+([\d./-]{11,20})/i, /((?:\d{3}\.\d{3}\.\d{3}-\d{2})|(?:\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}))/]);
+  const series = first(compact, [/(?:S[eé]rie|Série da Nota)\s*[:#-]?\s*([A-Z0-9.-]{1,20})/i]);
   const serviceDescription = cleanText(first(serviceSection, [/Descri[cç][aã]o do Servi[cç]o\s+(.+?)(?=$)/i])).replace(/^[.\-:\s]+/, "");
   const serviceCode = first(serviceSection, [/[CT][oó]digo de Tributa[cç][aã]o Nacional\/Municipal(?:\s+[CT][oó]digo da NBS\s+[CT][oó]cal da Presta[cç][aã]o[^\d]+)?\s+([\d.]+(?:\s*\/\s*[^\s]+)?)/i]);
   const taxBase = money(first(compact, [/BC ISSQN\s*(?:R\$\s*)?([\d.]+,\d{2})/i]));
@@ -97,6 +103,8 @@ export function parseFiscalPdfText(text: string, fileName: string): FiscalDocume
     nationalNfse ? "Modelo: DANFSe Nacional v2.0" : "Modelo fiscal reconhecido",
     competence && `Competência: ${competence}`,
     provider && `Prestador: ${provider}`,
+    providerDocument && `Documento do emissor: ${providerDocument}`,
+    series && `Série: ${series}`,
     partyDocument && `CPF/CNPJ do tomador: ${partyDocument}`,
     partyLocation && `Município do tomador: ${partyLocation}`,
     partyAddress && `Endereço do tomador: ${partyAddress}`,
@@ -121,5 +129,9 @@ export function parseFiscalPdfText(text: string, fileName: string): FiscalDocume
     type: nationalNfse || /NFS-e|servi[cç]o/i.test(compact) ? "Prestação de Serviço" : "Venda",
     accessKey,
     notes: details.join("; "),
+    issuer: provider,
+    issuerDocument: providerDocument,
+    series,
+    identityAmbiguous: !accessKey && (!number || !(providerDocument || provider)),
   };
 }

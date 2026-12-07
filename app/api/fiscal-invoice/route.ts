@@ -4,6 +4,7 @@ import { getRequestSession } from "../../lib/auth";
 import { canAccessModule } from "../../lib/access-control";
 import { loadPdfReader } from "../../lib/pdf-reader";
 import { parseFiscalPdfText, type FiscalDocument } from "../../lib/fiscal-invoice-parser";
+import { FISCAL_DOCUMENT_MAX_FILE_BYTES, FISCAL_DOCUMENT_MAX_REQUEST_BYTES, uploadLimitMb } from "../../lib/upload-limits";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -22,11 +23,16 @@ function parseXml(xml: string, fileName: string): FiscalDocument[] {
     const number = tag(source, service ? "Numero" : "nNF") || tag(source, "NumeroNfse") || tag(source, "NumeroNota");
     const partyBlock = source.match(/<(?:[\w-]+:)?(?:dest|TomadorServico|Tomador)\b[\s\S]*?<\/(?:[\w-]+:)?(?:dest|TomadorServico|Tomador)>/i)?.[0] ?? source;
     const party = tag(partyBlock, "xNome") || tag(partyBlock, "RazaoSocial") || tag(partyBlock, "NomeRazaoSocial");
+    const issuerBlock = source.match(/<(?:[\w-]+:)?(?:emit|PrestadorServico|Prestador)\b[\s\S]*?<\/(?:[\w-]+:)?(?:emit|PrestadorServico|Prestador)>/i)?.[0] ?? source;
+    const issuer = tag(issuerBlock, "xNome") || tag(issuerBlock, "RazaoSocial") || tag(issuerBlock, "NomeRazaoSocial");
+    const issuerDocument = tag(issuerBlock, "CNPJ") || tag(issuerBlock, "CPF") || tag(issuerBlock, "Cnpj");
+    const series = tag(source, "serie") || tag(source, "Serie");
     const date = isoDate(tag(source, "dhEmi") || tag(source, "dEmi") || tag(source, "DataEmissao") || tag(source, "Competencia"));
     const value = money(tag(source, "vNF") || tag(source, "ValorLiquidoNfse") || tag(source, "ValorServicos") || tag(source, "ValorNota"));
     const accessKey = source.match(/Id=["']NFe(\d{44})["']/i)?.[1] || tag(source, "chNFe") || tag(source, "CodigoVerificacao");
     if (!number && !accessKey) return [];
-    return [{ id: `${fileName}-${accessKey || number}-${index}`, number, party, date, value, type: service ? "Prestação de Serviço" : "Venda", accessKey, notes: `Origem: XML ${fileName}` }];
+    const notes = [`Emissor: ${issuer}`, `Documento do emissor: ${issuerDocument}`, `Série: ${series}`, `Origem: XML ${fileName}`].filter((item) => !/:\s*$/.test(item)).join("; ");
+    return [{ id: `${fileName}-${accessKey || `${issuerDocument || issuer}-${series}-${number}`}-${index}`, number, party, date, value, type: service ? "Prestação de Serviço" : "Venda", accessKey, notes, issuer, issuerDocument, series, identityAmbiguous: !accessKey && (!number || !(issuerDocument || issuer)) }];
   });
 }
 
@@ -48,16 +54,16 @@ async function parsePdf(file: File): Promise<FiscalDocument[]> {
 }
 
 export async function POST(request: Request) {
-  const rejected = rejectUnsafeMutation(request, 12 * 1024 * 1024);
+  const rejected = rejectUnsafeMutation(request, FISCAL_DOCUMENT_MAX_REQUEST_BYTES);
   if (rejected) return rejected;
-  const session = getRequestSession(request);
+  const session = await getRequestSession(request);
   if (!session || !canAccessModule(session.role, "Notas Fiscais")) return NextResponse.json({ error: "Seu perfil não possui acesso às Notas Fiscais." }, { status: 403 });
   try {
     const form = await request.formData();
     const file = form.get("file");
     const ocrText = String(form.get("ocrText") ?? "").trim();
     if (!(file instanceof File)) return NextResponse.json({ error: "Selecione um arquivo PDF ou XML." }, { status: 400 });
-    if (file.size > 10 * 1024 * 1024) return NextResponse.json({ error: "O arquivo deve ter no máximo 10 MB." }, { status: 413 });
+    if (file.size > FISCAL_DOCUMENT_MAX_FILE_BYTES) return NextResponse.json({ error: `O arquivo deve ter no máximo ${uploadLimitMb(FISCAL_DOCUMENT_MAX_FILE_BYTES)}.` }, { status: 413 });
     const extension = file.name.toLocaleLowerCase("pt-BR").split(".").pop();
     const documents = extension === "xml" || /xml/i.test(file.type) ? parseXml(await file.text(), file.name) : extension === "pdf" || file.type === "application/pdf" ? ocrText ? [parseFiscalPdfText(ocrText, file.name)] : await parsePdf(file) : [];
     if (!documents.length) return NextResponse.json({ error: "Nenhuma nota fiscal reconhecida neste arquivo." }, { status: 422 });

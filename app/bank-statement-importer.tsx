@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { BANK_STATEMENT_MAX_FILE_BYTES, uploadLimitMb } from "./lib/upload-limits";
 
 type Confidence = "Alta" | "Média" | "Baixa";
 type BankTransaction = {
@@ -38,13 +39,14 @@ type Analysis = {
   transactions: BankTransaction[];
   totals: { credits: number; debits: number };
   confidence: { high: number; medium: number; low: number };
+  rejectedRows: Array<{ line: number; reason: string; raw: string }>;
+  importSummary: { total: number; accepted: number; rejected: number };
 };
 
 type LearnedRule = { key: string; target: string; category: string; costRelation?: string; costBehavior?: string; origin?: string; destination?: string; bank?: string };
-type ImportResult = { error?: string; rows?: string[][]; cashFlow?: string[][]; duplicates?: number };
+type ImportResult = { error?: string; rows?: string[][]; cashFlow?: string[][]; duplicates?: number; cashFlowWarning?: string };
 
 const normalize = (value = "") => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-zA-Z0-9]+/g, " ").trim().toLowerCase();
-const numberValue = (value = "") => Number(value.replace(/R\$|\s/g, "").replace(/\.(?=\d{3}(?:\D|$))/g, "").replace(",", ".").replace(/[^\d.-]/g, "")) || 0;
 const brl = (value: number) => value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const monthName = (date: string) => ["JAN", "FEV", "MAR", "ABR", "MAI", "JUN", "JUL", "AGO", "SET", "OUT", "NOV", "DEZ"][Number(date.slice(5, 7)) - 1] ?? "";
 const parseResponse = async <T,>(response: Response): Promise<T> => {
@@ -96,27 +98,9 @@ export default function BankStatementImporter({ sheets, configRows, onClose, onI
     return values;
   };
 
-  const duplicateKeys = useMemo(() => {
-    const result = new Map<string, Set<string>>();
-    for (const target of ["Contas a Receber", "Contas a Pagar", "Transferências"]) {
-      const sheet = sheets[target] ?? []; const headers = sheet[0] ?? [];
-      const date = headerIndex(headers, /^data$/i), value = headerIndex(headers, /^valor$/i);
-      const origin = headerIndex(headers, target === "Transferências" ? /^conta origem$/i : /^origem$/i);
-      const destination = headerIndex(headers, target === "Transferências" ? /^conta destino$/i : /^destino$/i);
-      const account = headerIndex(headers, /^conta corrente$/i);
-      result.set(target, new Set(sheet.slice(1).map((row) => [normalize(row[date]), Math.abs(numberValue(row[value])).toFixed(2), normalize(row[origin]), normalize(row[destination]), account >= 0 ? normalize(row[account]) : ""].join("|"))));
-    }
-    return result;
-  }, [sheets]);
-  const isDuplicate = (item: BankTransaction) => {
-    if (item.target === "Ignorar") return false;
-    const row = buildRow(item.target, item); const headers = sheets[item.target]?.[0] ?? [];
-    const date = headerIndex(headers, /^data$/i), value = headerIndex(headers, /^valor$/i);
-    const origin = headerIndex(headers, item.target === "Transferências" ? /^conta origem$/i : /^origem$/i);
-    const destination = headerIndex(headers, item.target === "Transferências" ? /^conta destino$/i : /^destino$/i);
-    const account = headerIndex(headers, /^conta corrente$/i);
-    return duplicateKeys.get(item.target)?.has([normalize(row[date]), Math.abs(numberValue(row[value])).toFixed(2), normalize(row[origin]), normalize(row[destination]), account >= 0 ? normalize(row[account]) : ""].join("|")) ?? false;
-  };
+  // A interface não elimina lançamentos por data/valor/nome: transações distintas podem coincidir.
+  // A reimportação é conferida no servidor pelo identificador bancário no escopo banco + conta.
+  const isDuplicate = (item: BankTransaction) => { void item; return false; };
   const update = (id: string, patch: Partial<BankTransaction>) => setAnalysis((current) => current ? { ...current, transactions: current.transactions.map((item) => item.id === id ? { ...item, ...patch } : item) } : current);
   const updateTarget = (item: BankTransaction, target: BankTransaction["target"]) => {
     const loan = /empréstimo|aporte|adiantamento/i.test(item.category);
@@ -153,7 +137,9 @@ export default function BankStatementImporter({ sheets, configRows, onClose, onI
   };
 
   const analyze = async (file?: File) => {
-    if (!file) return; setLoading(true); setError(""); const form = new FormData(); form.append("file", file); form.append("rules", JSON.stringify(learnedRules));
+    if (!file) return;
+    if (file.size > BANK_STATEMENT_MAX_FILE_BYTES) return setError(`O extrato deve ter no máximo ${uploadLimitMb(BANK_STATEMENT_MAX_FILE_BYTES)}.`);
+    setLoading(true); setError(""); const form = new FormData(); form.append("file", file); form.append("rules", JSON.stringify(learnedRules));
     try {
       const response = await fetch("/api/bank-statement", { method: "POST", body: form }); const result = await parseResponse<Analysis & { error?: string }>(response);
       if (!response.ok) throw new Error(result.error || "Não foi possível interpretar o extrato.");
@@ -163,7 +149,7 @@ export default function BankStatementImporter({ sheets, configRows, onClose, onI
 
   const commit = async () => {
     if (!selected.length) return setError("Selecione e confira ao menos uma movimentação nova.");
-    setImporting(true); setError(""); const updates: Record<string, string[][]> = {}; let cashFlow: string[][] | undefined; let imported = 0; let duplicates = 0;
+    setImporting(true); setError(""); const updates: Record<string, string[][]> = {}; const warnings = new Set<string>(); let cashFlow: string[][] | undefined; let imported = 0; let duplicates = 0;
     try {
       for (const target of ["Contas a Receber", "Contas a Pagar", "Transferências"] as const) {
         const group = selected.filter((item) => item.target === target); if (!group.length) continue;
@@ -174,7 +160,7 @@ export default function BankStatementImporter({ sheets, configRows, onClose, onI
           const response = await fetch("/api/records", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "bulk-create", sheet: target, rows: batch, bankImports }) });
           const result = await parseResponse<ImportResult>(response); if (!response.ok) throw new Error(result.error || `Não foi possível atualizar ${target}.`);
           updates[target] = [...(updates[target] ?? []), ...(result.rows ?? [])];
-          imported += result.rows?.length ?? 0; duplicates += result.duplicates ?? 0; if (result.cashFlow) cashFlow = result.cashFlow;
+          imported += result.rows?.length ?? 0; duplicates += result.duplicates ?? 0; if (result.cashFlow) cashFlow = result.cashFlow; if (result.cashFlowWarning) warnings.add(result.cashFlowWarning);
         }
       }
       if (learn) {
@@ -184,15 +170,18 @@ export default function BankStatementImporter({ sheets, configRows, onClose, onI
           const result = await parseResponse<{ error?: string }>(response); if (!response.ok) throw new Error(result.error || "Os lançamentos foram salvos, mas as regras não foram atualizadas.");
         }
       }
+      if (warnings.size) window.alert([...warnings].join("\n"));
       onImported(updates, cashFlow, imported, duplicates);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Não foi possível concluir a importação."); } finally { setImporting(false); }
   };
 
   return <div className="modal-backdrop" role="presentation"><section className="bank-import-modal" role="dialog" aria-modal="true" aria-labelledby="bank-import-title">
     <div className="modal-head"><div><span>FINANCEIRO</span><h3 id="bank-import-title">Importar extrato bancário</h3></div><button onClick={onClose} aria-label="Fechar">×</button></div>
-    {!analysis ? <div className="bank-upload"><label><strong>{loading ? "Identificando banco e movimentações..." : "Selecione o extrato bancário"}</strong><span>Formatos aceitos: PDF com texto selecionável, OFX, QFX, CSV e TXT.</span><input type="file" accept=".pdf,.ofx,.qfx,.csv,.txt,application/pdf,text/csv,text/plain" disabled={loading} onChange={(event) => analyze(event.target.files?.[0])}/></label><aside><b>Importação protegida</b><p>Nenhum lançamento é salvo antes da conferência. Duplicidades, transferências internas e pagamentos de fatura são separados das despesas.</p><p>Correções confirmadas passam a ser sugeridas automaticamente nas próximas importações.</p></aside></div> : <>
+    {!analysis ? <div className="bank-upload"><label><strong>{loading ? "Identificando banco e movimentações..." : "Selecione o extrato bancário"}</strong><span>PDF, OFX, QFX, CSV ou TXT · máximo de {uploadLimitMb(BANK_STATEMENT_MAX_FILE_BYTES)}.</span><input type="file" accept=".pdf,.ofx,.qfx,.csv,.txt,application/pdf,text/csv,text/plain" disabled={loading} onChange={(event) => analyze(event.target.files?.[0])}/></label><aside><b>Importação protegida</b><p>Nenhum lançamento é salvo antes da conferência. Duplicidades, transferências internas e pagamentos de fatura são separados das despesas.</p><p>Correções confirmadas passam a ser sugeridas automaticamente nas próximas importações.</p></aside></div> : <>
       <div className="bank-import-summary"><div className="bank-identity-card"><span>Banco e conta — confira antes de importar</span><div className="bank-identity-fields"><label><small>Banco</small><input value={analysis.bank} onChange={(event) => updateIdentity({ bank: event.target.value })}/></label><label><small>Conta</small><input value={analysis.account} onChange={(event) => updateIdentity({ account: event.target.value })}/></label></div><small>{analysis.parser} · {analysis.fileName}</small></div><div><span>Contas a Receber</span><strong>{brl(analysis.transactions.filter((item) => item.target === "Contas a Receber").reduce((sum, item) => sum + item.amount, 0))}</strong><small>{analysis.transactions.filter((item) => item.target === "Contas a Receber").length} entrada(s) conciliada(s)</small></div><div><span>Contas a Pagar</span><strong>{brl(analysis.transactions.filter((item) => item.target === "Contas a Pagar").reduce((sum, item) => sum + item.amount, 0))}</strong><small>{analysis.transactions.filter((item) => item.target === "Contas a Pagar").length} saída(s) operacional(is)</small></div><div><span>Fora de receita/despesa</span><strong>{brl(analysis.transactions.filter((item) => item.target === "Transferências").reduce((sum, item) => sum + item.amount, 0))}</strong><small>{analysis.transactions.filter((item) => item.target === "Transferências").length} transferência(s), fatura(s) ou aplicação(ões)</small></div></div>
       <div className="learning-switch"><label><input type="checkbox" aria-label="Aprender com esta conferência" checked={learn} onChange={(event) => setLearn(event.target.checked)}/><span><b>Aprender com esta conferência</b><small>Salvar as classificações confirmadas para o mesmo CPF/CNPJ ou favorecido.</small></span></label><div className="selection-actions"><button type="button" className="select-all-action" onClick={toggleAllEligible} disabled={!eligible.length} aria-pressed={allEligibleSelected}>{allEligibleSelected ? "Desmarcar todos" : "Marcar todos"}</button><strong>{selected.length} selecionado(s) · {brl(selected.reduce((sum, item) => sum + item.amount, 0))}</strong></div></div>
+      {analysis.importSummary && <div className="bank-line-summary" role="status"><strong>{analysis.importSummary.accepted} linha(s) aceita(s)</strong><span>{analysis.importSummary.rejected} rejeitada(s) de {analysis.importSummary.total} analisada(s)</span></div>}
+      {!!analysis.rejectedRows?.length && <details className="bank-rejections"><summary>Conferir {analysis.rejectedRows.length} linha(s) não importada(s)</summary><ul>{analysis.rejectedRows.map((item, index) => <li key={`${item.line}-${index}`}><strong>Linha {item.line || "não identificada"}</strong><span>{item.reason}</span><small>{item.raw}</small></li>)}</ul></details>}
       <div className="bank-review"><table><thead><tr><th>Importar</th><th>Data</th><th>Movimento</th><th>Favorecido/Pagador</th><th>Valor</th><th>Destino do lançamento</th><th>Categoria</th><th>Origem</th><th>Destino</th><th>Relação</th><th>Comportamento</th><th>Precisão</th></tr></thead><tbody>{analysis.transactions.map((item) => { const duplicate = isDuplicate(item); return <tr key={item.id} className={duplicate ? "duplicate-row" : item.reviewRequired ? "review-row" : ""}><td><input type="checkbox" checked={item.selected && !duplicate} disabled={duplicate || item.target === "Ignorar"} onChange={(event) => update(item.id, { selected: event.target.checked })}/>{duplicate && <small>Duplicado</small>}</td><td><input type="date" value={item.date} onChange={(event) => update(item.id, { date: event.target.value })}/></td><td><span className={`movement ${item.movement}`}>{item.movement === "credit" ? "Entrada" : "Saída"}</span></td><td><input value={item.counterparty} onChange={(event) => update(item.id, { counterparty: event.target.value })}/><small>{item.document || item.suggestionSource}</small></td><td><strong>{brl(item.amount)}</strong></td><td><select value={item.target} onChange={(event) => updateTarget(item, event.target.value as BankTransaction["target"])}><option>Contas a Receber</option><option>Contas a Pagar</option><option>Transferências</option><option>Ignorar</option></select></td><td><input list="bank-categories" value={item.category} onChange={(event) => update(item.id, { category: event.target.value })}/><small>{item.accounting} · {item.flowType}</small></td><td><input value={item.origin} onChange={(event) => update(item.id, { origin: event.target.value })}/></td><td><input value={item.destination} onChange={(event) => update(item.id, { destination: event.target.value })}/></td><td><select value={item.costRelation} onChange={(event) => update(item.id, { costRelation: event.target.value })}><option>Direto</option><option>Indireto</option></select></td><td><select value={item.costBehavior} onChange={(event) => update(item.id, { costBehavior: event.target.value })}><option>Fixo</option><option>Variável</option></select></td><td><span className={`confidence ${normalize(item.confidence)}`}>{item.confidence}</span><small>{item.suggestionSource}</small></td></tr>; })}</tbody></table><datalist id="bank-categories">{categories.map((category) => <option key={category} value={category}/>)}</datalist></div>
     </>}
     {error && <div className="invoice-import-error">{error}</div>}

@@ -13,7 +13,7 @@ export async function POST(request: Request) {
     if (!username || !password || username.length > 100 || password.length > 200) return NextResponse.json({ error: "Informe usuário e senha válidos." }, { status: 400 });
     const user = await verifyPlatformUser(username, password);
     if (!user) return NextResponse.json({ error: "Usuário ou senha inválidos." }, { status: 401 });
-    const response = NextResponse.json({ ok: true, user });
+    const response = NextResponse.json({ ok: true, user: { username: user.username, name: user.name, role: user.role } });
     response.cookies.set(sessionCookie(createSessionToken(user)));
     return response;
   } catch (error) {

@@ -1,0 +1,112 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { parseBankCsv } from "../app/lib/bank-csv.ts";
+import { withLocalImportLock } from "../app/lib/import-lock.ts";
+import { preserveCashFlowOnFailure } from "../app/lib/cash-flow.ts";
+import { locateRecordById, recordVersion } from "../app/lib/record-concurrency.ts";
+import { sessionIsCurrent } from "../app/lib/session-revocation.ts";
+import { fiscalDocumentIdentity } from "../app/lib/fiscal-identity.ts";
+import { readSheetRowsPaginated } from "../app/lib/sheet-pagination.ts";
+import { latestUserRows } from "../app/lib/platform-user-records.ts";
+import { BANK_STATEMENT_MAX_FILE_BYTES, FISCAL_DOCUMENT_MAX_FILE_BYTES, uploadWithinLimit } from "../app/lib/upload-limits.ts";
+
+test("CSV respeita Débito positivo em módulo e preserva data ISO", () => {
+  const parsed = parseBankCsv("Data;Natureza;Valor;Descrição;ID\n2026-11-16;Débito;123,45;Fornecedor A;tx-1");
+  assert.equal(parsed.transactions.length, 1);
+  assert.equal(parsed.transactions[0].movement, "debit");
+  assert.equal(parsed.transactions[0].amount, 123.45);
+  assert.equal(parsed.transactions[0].date, "2026-11-16");
+});
+
+test("CSV relata linha e motivo de datas e sinais inválidos", () => {
+  const parsed = parseBankCsv("Data;Natureza;Valor;Descrição\n31/02/2026;Débito;50,00;Data impossível\n01/03/2026;Crédito;-10,00;Sinal contraditório\n02/03/2026;Débito;25,00;Válida");
+  assert.equal(parsed.summary.total, 3);
+  assert.equal(parsed.summary.accepted, 1);
+  assert.equal(parsed.summary.rejected, 2);
+  assert.deepEqual(parsed.rejected.map((item) => item.line), [2, 3]);
+  assert.match(parsed.rejected[0].reason, /Data inválida/);
+  assert.match(parsed.rejected[1].reason, /contradiz/);
+});
+
+test("reimportação simples e concorrente é serializada na instância", async () => {
+  const ledger = new Set();
+  const importOnce = () => withLocalImportLock("empresa:conta", async () => {
+    if (ledger.has("tx-1")) return "duplicate";
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    ledger.add("tx-1");
+    return "imported";
+  });
+  assert.equal(await importOnce(), "imported");
+  assert.equal(await importOnce(), "duplicate");
+  ledger.clear();
+  const results = await Promise.all([importOnce(), importOnce()]);
+  assert.deepEqual(results.sort(), ["duplicate", "imported"]);
+  assert.equal(ledger.size, 1);
+});
+
+test("falha na atualização preserva o fluxo de caixa anterior", async () => {
+  const previous = [["Sequência", "Data", "Tipo"], ["1", "2026-01-01", "Receita", "", "", "", "", "", "", "", "", "", "", "", 10]];
+  const next = [["Sequência", "Data", "Tipo"], ["1", "2026-02-01", "Despesa", "", "", "", "", "", "", "", "", "", "", "", 5]];
+  const result = await preserveCashFlowOnFailure(previous, next, async () => { throw new Error("indisponível"); });
+  assert.equal(result.status, "stale");
+  assert.deepEqual(result.rows, previous.map((row) => row.map(String)));
+  assert.match(result.warning, /última atualização válida/);
+});
+
+test("edição concorrente detecta versão desatualizada por ID estável", () => {
+  const original = ["42", "Cliente A", "Ativo"];
+  const changed = ["42", "Cliente A", "Inativo"];
+  const located = locateRecordById([changed], "42");
+  assert.equal(located.status, "found");
+  assert.notEqual(located.version, recordVersion(original));
+});
+
+test("sessão revogada, desativada ou com perfil alterado deixa de autorizar", () => {
+  const session = { username: "usuario", name: "Usuário", role: "user", sessionVersion: "v1" };
+  assert.equal(sessionIsCurrent(session, { username: "usuario", role: "user", active: true, sessionVersion: "v1" }), true);
+  assert.equal(sessionIsCurrent(session, { username: "usuario", role: "user", active: false, sessionVersion: "v1" }), false);
+  assert.equal(sessionIsCurrent(session, { username: "usuario", role: "user", active: true, sessionVersion: "v2" }), false);
+  assert.equal(sessionIsCurrent(session, { username: "usuario", role: "supervisor", active: true, sessionVersion: "v1" }), false);
+});
+
+test("a última revisão do usuário prevalece mesmo com data formatada pela planilha", () => {
+  const rows = [
+    ["Usuário da Plataforma", "operador", "Operador", "user", "salt-1", "hash-antigo", "Ativo", "", "2026-12-06T10:00:00.000Z"],
+    ["Usuário da Plataforma", "operador", "Operador", "user", "salt-2", "hash-novo", "Ativo", "", "07/12/2026 09:30:00"],
+  ];
+  assert.equal(latestUserRows(rows, "Usuário da Plataforma")[0][5], "hash-novo");
+});
+
+test("notas com o mesmo número e emissores diferentes não são fundidas", () => {
+  const first = fiscalDocumentIdentity({ number: "100", issuerDocument: "11.111.111/0001-11", series: "1", type: "Venda" });
+  const second = fiscalDocumentIdentity({ number: "100", issuerDocument: "22.222.222/0001-22", series: "1", type: "Venda" });
+  assert.equal(first.ambiguous, false);
+  assert.equal(second.ambiguous, false);
+  assert.notEqual(first.key, second.key);
+  assert.equal(fiscalDocumentIdentity({ number: "100", type: "Venda" }).ambiguous, true);
+});
+
+test("leitura paginada continua depois das primeiras 5.000 linhas", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    const firstPage = String(url).includes("A1%3AZ5000");
+    return new Response(JSON.stringify({ values: firstPage ? Array.from({ length: 5_000 }, (_, index) => [String(index + 1)]) : [["5001"], ["5002"]] }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const result = await readSheetRowsPaginated("synthetic", { authorization: "Bearer fake" }, "Teste");
+    assert.equal(result.rows.length, 5_002);
+    assert.equal(result.partial, false);
+    assert.equal(calls.length, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("limites de upload aceitam o máximo exato e rejeitam um byte acima", () => {
+  for (const limit of [BANK_STATEMENT_MAX_FILE_BYTES, FISCAL_DOCUMENT_MAX_FILE_BYTES]) {
+    assert.equal(uploadWithinLimit(limit, limit), true);
+    assert.equal(uploadWithinLimit(limit + 1, limit), false);
+  }
+});

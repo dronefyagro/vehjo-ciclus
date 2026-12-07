@@ -3,12 +3,14 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
 import type { NextRequest } from "next/server";
 import type { SessionUser, UserRole } from "./access-control";
+import { sessionIsCurrent } from "./session-revocation";
 
 const SESSION_COOKIE = "ciclus_session";
 const SESSION_SECONDS = 8 * 60 * 60;
 const DEVELOPMENT_SESSION_SECRET = "ciclus-development-session-only";
 
-type SessionPayload = SessionUser & { expiresAt: number };
+export type SignedSessionUser = SessionUser & { sessionVersion: string };
+type SessionPayload = SignedSessionUser & { expiresAt: number };
 
 const sessionSecret = () => {
   const configured = process.env.CICLUS_SESSION_SECRET
@@ -23,12 +25,12 @@ const encode = (value: string) => Buffer.from(value, "utf8").toString("base64url
 const decode = (value: string) => Buffer.from(value, "base64url").toString("utf8");
 const sign = (value: string) => createHmac("sha256", sessionSecret()).update(value).digest("base64url");
 
-export function createSessionToken(user: SessionUser) {
+export function createSessionToken(user: SignedSessionUser) {
   const payload = encode(JSON.stringify({ ...user, expiresAt: Date.now() + SESSION_SECONDS * 1000 } satisfies SessionPayload));
   return `${payload}.${sign(payload)}`;
 }
 
-export function verifySessionToken(token?: string | null): SessionUser | null {
+export function verifySessionToken(token?: string | null): SignedSessionUser | null {
   if (!token) return null;
   const [payload, signature] = token.split(".");
   if (!payload || !signature) return null;
@@ -37,8 +39,8 @@ export function verifySessionToken(token?: string | null): SessionUser | null {
   if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) return null;
   try {
     const parsed = JSON.parse(decode(payload)) as Partial<SessionPayload>;
-    if (!parsed.username || !parsed.name || !isUserRole(parsed.role) || !parsed.expiresAt || parsed.expiresAt <= Date.now()) return null;
-    return { username: parsed.username, name: parsed.name, role: parsed.role };
+    if (!parsed.username || !parsed.name || !isUserRole(parsed.role) || !parsed.sessionVersion || !parsed.expiresAt || parsed.expiresAt <= Date.now()) return null;
+    return { username: parsed.username, name: parsed.name, role: parsed.role, sessionVersion: parsed.sessionVersion };
   } catch {
     return null;
   }
@@ -48,14 +50,22 @@ export function isUserRole(value: unknown): value is UserRole {
   return value === "admin" || value === "supervisor" || value === "user";
 }
 
-export function getRequestSession(request: Request | NextRequest) {
+async function currentSessionUser(signed: SignedSessionUser | null): Promise<SessionUser | null> {
+  if (!signed) return null;
+  const { getPlatformUsers } = await import("./platform-users");
+  const user = (await getPlatformUsers()).find((item) => item.username.toLocaleLowerCase("pt-BR") === signed.username.toLocaleLowerCase("pt-BR"));
+  if (!user || !sessionIsCurrent(signed, user)) return null;
+  return { username: user.username, name: user.name, role: user.role };
+}
+
+export async function getRequestSession(request: Request | NextRequest) {
   const cookieHeader = request.headers.get("cookie") ?? "";
   const match = cookieHeader.match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=([^;]+)`));
-  return verifySessionToken(match?.[1]);
+  return currentSessionUser(verifySessionToken(match?.[1]));
 }
 
 export async function getServerSession() {
-  return verifySessionToken((await cookies()).get(SESSION_COOKIE)?.value);
+  return currentSessionUser(verifySessionToken((await cookies()).get(SESSION_COOKIE)?.value));
 }
 
 export function sessionCookie(token: string) {

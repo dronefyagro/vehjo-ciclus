@@ -2,8 +2,9 @@
 
 import { useState } from "react";
 import { recognizeImagePdf } from "./lib/client-pdf-ocr";
+import { FISCAL_DOCUMENT_MAX_FILE_BYTES, uploadLimitMb } from "./lib/upload-limits";
 
-type FiscalDocument = { id: string; number: string; party: string; date: string; value: number; type: string; accessKey: string; notes: string; selected: boolean };
+type FiscalDocument = { id: string; number: string; party: string; date: string; value: number; type: string; accessKey: string; notes: string; issuer: string; issuerDocument: string; series: string; identityAmbiguous: boolean; selected: boolean };
 type Props = { headers: string[]; onClose: () => void; onImported: (rows: string[][]) => void };
 
 const normalized = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("pt-BR");
@@ -38,6 +39,7 @@ export default function FiscalInvoiceImporter({ headers, onClose, onImported }: 
     const found: FiscalDocument[] = [];
     const errors: string[] = [];
     for (const file of Array.from(files)) {
+      if (file.size > FISCAL_DOCUMENT_MAX_FILE_BYTES) { errors.push(`${file.name}: excede o limite de ${uploadLimitMb(FISCAL_DOCUMENT_MAX_FILE_BYTES)}`); continue; }
       const form = new FormData(); form.set("file", file);
       let response = await fetch("/api/fiscal-invoice", { method: "POST", body: form });
       let result = await response.json() as { documents?: Omit<FiscalDocument, "selected">[]; error?: string; code?: string };
@@ -51,9 +53,11 @@ export default function FiscalInvoiceImporter({ headers, onClose, onImported }: 
           result = { error: reason instanceof Error ? reason.message : "Falha na leitura óptica da nota." };
         }
       }
-      if (response.ok) found.push(...(result.documents ?? []).map((document) => ({ ...document, selected: true })));
+      if (response.ok) found.push(...(result.documents ?? []).map((document) => ({ ...document, selected: !document.identityAmbiguous })));
       else errors.push(`${file.name}: ${result.error ?? "falha na leitura"}`);
     }
+    const ambiguous = found.filter((document) => document.identityAmbiguous).length;
+    if (ambiguous) errors.push(`${ambiguous} documento(s) sem chave e sem emissor suficiente ficaram desmarcados para conferência.`);
     setDocuments(found); setError(errors.join(" · ")); setLoading(false);
   };
   const update = (id: string, field: keyof FiscalDocument, value: string | number | boolean) => setDocuments((current) => current.map((document) => document.id === id ? { ...document, [field]: value } : document));

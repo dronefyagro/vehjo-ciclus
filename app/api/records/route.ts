@@ -1,12 +1,17 @@
 import { NextResponse } from "next/server";
 import { ensureFinancialClassificationsSheet, getAccessToken, SHEET_NAMES } from "../../lib/google-sheets";
+import { readSheetRowsPaginated } from "../../lib/sheet-pagination";
 import { FINANCIAL_CLASSIFICATIONS_SHEET } from "../../lib/financial-classifications";
 import { INVOICE_ANALYSIS_HEADERS, INVOICE_ANALYSIS_SHEET } from "../../lib/invoice-analysis";
-import { normalizeCells, normalizeRows, rejectUnsafeMutation, validSheetRowIndex } from "../../lib/api-guard";
+import { normalizeCells, normalizeRows, rejectUnsafeMutation } from "../../lib/api-guard";
 import { getRequestSession } from "../../lib/auth";
 import { canAccessSheet } from "../../lib/access-control";
 import { BANK_IMPORT_LEDGER_SHEET, ensureBankImportLedgerSheet, type BankImportEntry } from "../../lib/bank-import-ledger";
 import { bankImportKey } from "../../lib/bank-migration";
+import { preserveCashFlowOnFailure } from "../../lib/cash-flow";
+import { locateRecordById, recordVersion } from "../../lib/record-concurrency";
+import { acquireLocalImportLock } from "../../lib/import-lock";
+import { fiscalIdentityFromRow } from "../../lib/fiscal-identity";
 
 const ACTIONS = ["create", "update", "delete", "bulk-create", "learn-bank-rules"] as const;
 type RecordAction = typeof ACTIONS[number];
@@ -117,16 +122,16 @@ const ensureInvoiceAnalysisSheet = async (spreadsheetId: string, headers: Record
 };
 
 const syncCashFlow = async (spreadsheetId: string, headers: Record<string, string>) => {
-  const params = new URLSearchParams({ valueRenderOption: "UNFORMATTED_VALUE" });
-  params.append("ranges", "'Contas a Receber'!A1:Q10000");
-  params.append("ranges", "'Contas a Pagar'!A1:Q10000");
-  params.append("ranges", "'Transferências'!A1:H10000");
-  const response = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchGet?${params}`, { headers });
-  if (!response.ok) throw new Error("Não foi possível atualizar o fluxo de caixa.");
-  const result = await response.json() as { valueRanges?: Array<{ values?: Array<Array<string | number>> }> };
-  const receive = result.valueRanges?.[0]?.values ?? [];
-  const payable = result.valueRanges?.[1]?.values ?? [];
-  const transfers = result.valueRanges?.[2]?.values ?? [];
+  const [receivePage, payablePage, transferPage, previousPage] = await Promise.all([
+    readSheetRowsPaginated(spreadsheetId, headers, "Contas a Receber", "A", "Q"),
+    readSheetRowsPaginated(spreadsheetId, headers, "Contas a Pagar", "A", "Q"),
+    readSheetRowsPaginated(spreadsheetId, headers, "Transferências", "A", "H"),
+    readSheetRowsPaginated(spreadsheetId, headers, "Fluxo de Caixa", "A", "Q"),
+  ]);
+  if (receivePage.partial || payablePage.partial || transferPage.partial) throw new Error("A origem excedeu o limite defensivo de leitura; o caixa anterior foi preservado.");
+  const receive = receivePage.rows;
+  const payable = payablePage.rows;
+  const transfers = transferPage.rows;
   const header = (receive[0] ?? payable[0] ?? []).map(String);
   const months = ["JAN", "FEV", "MAR", "ABR", "MAI", "JUN", "JUL", "AGO", "SET", "OUT", "NOV", "DEZ"];
   const transferRecords = transfers.slice(1).filter((row) => row.some((value) => value !== "" && value !== null)).map((row) => {
@@ -140,24 +145,29 @@ const syncCashFlow = async (spreadsheetId: string, headers: Record<string, strin
   });
   const records = [...receive.slice(1), ...payable.slice(1), ...transferRecords].filter((row) => row.some((value) => value !== "" && value !== null));
   records.sort((a, b) => { const left = typeof a[1] === "number" ? a[1] : Date.parse(String(a[1] ?? "")) || 0; const right = typeof b[1] === "number" ? b[1] : Date.parse(String(b[1] ?? "")) || 0; return left - right || String(a[2] ?? "").localeCompare(String(b[2] ?? ""), "pt-BR"); });
-  records.forEach((row, index) => { row[0] = index + 1; });
+  records.forEach((row, index) => { row[0] = String(index + 1); });
   const cashFlow = [header, ...records];
-  const range = encodeURIComponent("'Fluxo de Caixa'!A:Q");
-  const cleared = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${range}:clear`, { method: "POST", headers, body: "{}" });
-  if (!cleared.ok) throw new Error("Não foi possível preparar o fluxo de caixa para atualização.");
-  const write = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${range}?valueInputOption=RAW`, { method: "PUT", headers, body: JSON.stringify({ values: cashFlow }) });
-  if (!write.ok) throw new Error("Não foi possível atualizar o fluxo de caixa.");
-  return cashFlow.map((row) => row.map((value) => String(value ?? "")));
+  return preserveCashFlowOnFailure(previousPage.rows, cashFlow, async (next) => {
+    const rowCount = Math.max(previousPage.rows.length, next.length, 1);
+    const values = Array.from({ length: rowCount }, (_, rowIndex) => Array.from({ length: 17 }, (_, columnIndex) => next[rowIndex]?.[columnIndex] ?? ""));
+    const write = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ valueInputOption: "RAW", data: [{ range: `'Fluxo de Caixa'!A1:Q${rowCount}`, majorDimension: "ROWS", values }] }),
+    });
+    if (!write.ok) throw new Error("A nova projeção não pôde substituir a anterior.");
+  });
 };
 
 export async function POST(request: Request) {
   const rejected = rejectUnsafeMutation(request);
   if (rejected) return rejected;
   try {
-    const payload = await request.json() as { action?: unknown; sheet?: unknown; rowIndex?: unknown; values?: unknown; rows?: unknown; rules?: unknown; bankImports?: unknown };
+    const payload = await request.json() as { action?: unknown; sheet?: unknown; rowIndex?: unknown; recordId?: unknown; expectedVersion?: unknown; values?: unknown; rows?: unknown; rules?: unknown; bankImports?: unknown };
     const action = typeof payload.action === "string" && ACTIONS.includes(payload.action as RecordAction) ? payload.action as RecordAction : null;
     const sheet = typeof payload.sheet === "string" ? payload.sheet : "";
-    const rowIndex = payload.rowIndex;
+    const recordId = typeof payload.recordId === "string" ? payload.recordId.trim() : "";
+    const expectedVersion = typeof payload.expectedVersion === "string" ? payload.expectedVersion : "";
     const values = normalizeCells(payload.values);
     const rows = normalizeRows(payload.rows);
     const bankImports = rows ? normalizeBankImports(payload.bankImports, rows.length) : [];
@@ -165,7 +175,7 @@ export async function POST(request: Request) {
     if (!action) return NextResponse.json({ error: "Operação inválida." }, { status: 400 });
     if (rows && bankImports === null) return NextResponse.json({ error: "Os identificadores bancários da importação são inválidos." }, { status: 400 });
     if (!SHEET_NAMES.includes(sheet as typeof SHEET_NAMES[number])) return NextResponse.json({ error: "Módulo inválido." }, { status: 400 });
-    const session = getRequestSession(request);
+    const session = await getRequestSession(request);
     if (!session) return NextResponse.json({ error: "Sessão expirada." }, { status: 401 });
     const canLearnInternalRule = action === "learn-bank-rules" && session.role === "supervisor" && sheet === "Configurações";
     if (!canAccessSheet(session.role, sheet) && !canLearnInternalRule) return NextResponse.json({ error: "Seu perfil não possui permissão para alterar este módulo." }, { status: 403 });
@@ -175,6 +185,8 @@ export async function POST(request: Request) {
     const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
     if (sheet === FINANCIAL_CLASSIFICATIONS_SHEET) await ensureFinancialClassificationsSheet(spreadsheetId, headers);
     if (sheet === INVOICE_ANALYSIS_SHEET) await ensureInvoiceAnalysisSheet(spreadsheetId, headers);
+    const releaseImportLock = action === "bulk-create" && bankImports?.length ? await acquireLocalImportLock(`${spreadsheetId}:${sheet}`) : undefined;
+    try {
 
     if (action === "learn-bank-rules") {
       const validRules = rules.filter((value): value is { key: string; target: string; category: string; costRelation?: string; costBehavior?: string; origin?: string; destination?: string; bank?: string } => {
@@ -214,9 +226,8 @@ export async function POST(request: Request) {
         for (const row of ledgerData.values ?? []) if (row[0]) trackedKeys.add(String(row[0]));
       }
       const invoiceKey = (row: string[]) => {
-        const raw = String(row[7] || row[1] || "").trim().toLocaleLowerCase("pt-BR");
-        const digits = raw.replace(/\D/g, "");
-        return digits.length === 44 || digits.length === 50 ? digits : raw.normalize("NFD").replace(/[\u0300-\u036f\s.-]/g, "");
+        const identity = fiscalIdentityFromRow(row);
+        return identity.ambiguous ? "" : identity.key;
       };
       const existingInvoiceKeys = invoiceSheet ? new Set((codeData.values ?? []).map((row) => invoiceKey(row.map(String))).filter(Boolean)) : new Set<string>();
       const accepted = rows.map((source, index) => ({ source, bankImport: bankImports?.[index] })).filter(({ source, bankImport }) => {
@@ -248,18 +259,28 @@ export async function POST(request: Request) {
       });
       imported = submittedRows.length;
       importedRows = submittedRows;
-      if (submittedRows.length) {
+      const acceptedBankImports = accepted.map((item) => item.bankImport).filter((item): item is BankImportEntry => !!item);
+      if (submittedRows.length && acceptedBankImports.length) {
+        const importedAt = new Date().toISOString();
+        const ledgerRows = acceptedBankImports.map((entry) => [bankImportKey(entry.bank, entry.account, entry.transactionId), entry.bank, entry.account, entry.transactionId, entry.date, entry.movement, entry.value, entry.target, entry.fileName, entry.description, importedAt]);
+        const metadata = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties`, { headers });
+        if (!metadata.ok) throw new Error("Não foi possível preparar a gravação atômica da importação.");
+        const info = await metadata.json() as { sheets?: Array<{ properties: { sheetId: number; title: string } }> };
+        const targetId = info.sheets?.find((item) => item.properties.title === sheet)?.properties.sheetId;
+        const ledgerId = info.sheets?.find((item) => item.properties.title === BANK_IMPORT_LEDGER_SHEET)?.properties.sheetId;
+        if (targetId === undefined || ledgerId === undefined) throw new Error("Não foi possível localizar as abas da importação protegida.");
+        const cells = (source: Array<Array<string | number>>) => source.map((row) => ({ values: row.map((value) => ({ userEnteredValue: typeof value === "number" ? { numberValue: value } : { stringValue: String(value ?? "") } })) }));
+        const atomicWrite = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
+          method: "POST", headers, body: JSON.stringify({ requests: [
+            { appendCells: { sheetId: targetId, rows: cells(submittedRows), fields: "userEnteredValue" } },
+            { appendCells: { sheetId: ledgerId, rows: cells(ledgerRows), fields: "userEnteredValue" } },
+          ] }),
+        });
+        if (!atomicWrite.ok) throw new Error("A importação não foi gravada; lançamentos e controle de duplicidade permaneceram inalterados.");
+      } else if (submittedRows.length) {
         const range = encodeURIComponent(`'${sheet}'!A:Z`);
         const response = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${range}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { method: "POST", headers, body: JSON.stringify({ values: submittedRows }) });
         if (!response.ok) throw new Error("Não foi possível importar os lançamentos.");
-      }
-      const acceptedBankImports = accepted.map((item) => item.bankImport).filter((item): item is BankImportEntry => !!item);
-      if (acceptedBankImports.length) {
-        const importedAt = new Date().toISOString();
-        const ledgerRows = acceptedBankImports.map((entry) => [bankImportKey(entry.bank, entry.account, entry.transactionId), entry.bank, entry.account, entry.transactionId, entry.date, entry.movement, entry.value, entry.target, entry.fileName, entry.description, importedAt]);
-        const ledgerRange = encodeURIComponent(`'${BANK_IMPORT_LEDGER_SHEET}'!A:K`);
-        const ledgerWrite = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${ledgerRange}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { method: "POST", headers, body: JSON.stringify({ values: ledgerRows }) });
-        if (!ledgerWrite.ok) throw new Error("Os lançamentos foram gravados, mas o histórico de prevenção de duplicidades não pôde ser atualizado.");
       }
     } else if (action === "create") {
       if (!values) return NextResponse.json({ error: "Dados do cadastro inválidos." }, { status: 400 });
@@ -304,36 +325,63 @@ export async function POST(request: Request) {
         savedRowIndex = targetRow;
       }
       savedRow = await confirmStoredRow(spreadsheetId, headers, sheet, savedRowIndex, submittedValues);
-    } else if (action === "update" && validSheetRowIndex(rowIndex) && values) {
+    } else if (action === "update" && recordId && expectedVersion && values) {
+      const currentRows = await readSheetRowsPaginated(spreadsheetId, headers, sheet, "A", "Z", 2);
+      if (currentRows.partial) return NextResponse.json({ error: "Não foi possível localizar o cadastro em toda a base." }, { status: 409 });
+      const located = locateRecordById(currentRows.rows, recordId);
+      if (located.status === "missing") return NextResponse.json({ error: "O cadastro não existe mais. Recarregue os dados antes de continuar." }, { status: 409 });
+      if (located.status === "duplicate") return NextResponse.json({ error: "Há IDs duplicados na base. A atualização foi bloqueada para preservar os dados." }, { status: 409 });
+      if (located.version !== expectedVersion) return NextResponse.json({ error: "Conflito de edição: outra pessoa alterou este cadastro. Recarregue e revise a versão mais recente." }, { status: 409 });
+      const targetRowIndex = located.rowIndex;
       const submittedValues = [...values];
       if (sheet === "Contratos") {
         submittedValues[7] = String(submittedValues[7] ?? "").replace(/^R\$\s*/, "");
         submittedValues[8] = String(submittedValues[8] ?? "").replace(/^R\$\s*/, "");
-        submittedValues[9] = `=IF(A${rowIndex}="";"";H${rowIndex}*I${rowIndex})`;
-        submittedValues[10] = `=IF(A${rowIndex}="";"";G${rowIndex}-TODAY())`;
+        submittedValues[9] = `=IF(A${targetRowIndex}="";"";H${targetRowIndex}*I${targetRowIndex})`;
+        submittedValues[10] = `=IF(A${targetRowIndex}="";"";G${targetRowIndex}-TODAY())`;
       }
       if (sheet === "Contas a Pagar") submittedValues[14] = String(financialNumber(submittedValues[14]));
       completeFinancialPeriod(sheet, submittedValues);
-      const range = encodeURIComponent(`'${sheet}'!A${rowIndex}:${column(submittedValues.length)}${rowIndex}`);
+      const range = encodeURIComponent(`'${sheet}'!A${targetRowIndex}:${column(submittedValues.length)}${targetRowIndex}`);
       const inputOption = sheet === "Contratos" ? "USER_ENTERED" : "RAW";
       const response = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${range}?valueInputOption=${inputOption}`, { method: "PUT", headers, body: JSON.stringify({ values: [submittedValues] }) });
       if (!response.ok) throw new Error("Não salvo: não foi possível atualizar o cadastro.");
       const result = await response.json() as { updatedRows?: number; updatedCells?: number };
       const expectedCells = submittedValues.filter((value) => value !== "").length;
       if (result.updatedRows !== 1 || (result.updatedCells ?? 0) < expectedCells) throw new Error("Não salvo: a base de dados confirmou apenas parte da atualização.");
-      savedRowIndex = Number(rowIndex);
+      savedRowIndex = targetRowIndex;
       savedRow = await confirmStoredRow(spreadsheetId, headers, sheet, savedRowIndex, submittedValues);
-    } else if (action === "delete" && validSheetRowIndex(rowIndex)) {
+    } else if (action === "delete" && recordId && expectedVersion) {
+      const currentRows = await readSheetRowsPaginated(spreadsheetId, headers, sheet, "A", "Z", 2);
+      if (currentRows.partial) return NextResponse.json({ error: "Não foi possível localizar o cadastro em toda a base." }, { status: 409 });
+      const located = locateRecordById(currentRows.rows, recordId);
+      if (located.status === "missing") return NextResponse.json({ error: "O cadastro não existe mais. Recarregue os dados antes de continuar." }, { status: 409 });
+      if (located.status === "duplicate") return NextResponse.json({ error: "Há IDs duplicados na base. A exclusão foi bloqueada para preservar os dados." }, { status: 409 });
+      if (located.version !== expectedVersion) return NextResponse.json({ error: "Conflito de exclusão: outra pessoa alterou este cadastro. Recarregue antes de excluir." }, { status: 409 });
       const metadata = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties`, { headers });
       if (!metadata.ok) throw new Error("Não foi possível conferir a aba antes da exclusão.");
       const info = await metadata.json() as { sheets?: Array<{ properties: { sheetId: number; title: string } }> };
       const sheetId = info.sheets?.find((item) => item.properties.title === sheet)?.properties.sheetId;
       if (sheetId === undefined) throw new Error("A aba não foi encontrada.");
-      const response = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, { method: "POST", headers, body: JSON.stringify({ requests: [{ deleteDimension: { range: { sheetId, dimension: "ROWS", startIndex: rowIndex - 1, endIndex: rowIndex } } }] }) });
+      const response = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, { method: "POST", headers, body: JSON.stringify({ requests: [{ deleteDimension: { range: { sheetId, dimension: "ROWS", startIndex: located.rowIndex - 1, endIndex: located.rowIndex } } }] }) });
       if (!response.ok) throw new Error("Não foi possível excluir o cadastro.");
     } else return NextResponse.json({ error: "Operação inválida." }, { status: 400 });
-    const cashFlow = sheet === "Contas a Receber" || sheet === "Contas a Pagar" || sheet === "Transferências" ? await syncCashFlow(spreadsheetId, headers) : undefined;
-    return NextResponse.json({ ok: true, code: generatedCode, imported, skipped, duplicates: skipped, rows: importedRows, row: savedRow, rowIndex: savedRowIndex, cashFlow });
+    let cashFlow: string[][] | undefined, cashFlowStatus: "updated" | "stale" | undefined, cashFlowWarning: string | undefined;
+    if (sheet === "Contas a Receber" || sheet === "Contas a Pagar" || sheet === "Transferências") {
+      try {
+        const synchronization = await syncCashFlow(spreadsheetId, headers);
+        cashFlow = synchronization.rows;
+        cashFlowStatus = synchronization.status;
+        cashFlowWarning = synchronization.warning;
+      } catch (error) {
+        cashFlowStatus = "stale";
+        cashFlowWarning = `O lançamento foi salvo, mas o fluxo de caixa continua mostrando a última atualização válida. ${error instanceof Error ? error.message : "Falha na sincronização."}`;
+      }
+    }
+    return NextResponse.json({ ok: true, code: generatedCode, imported, skipped, duplicates: skipped, rows: importedRows, row: savedRow, rowIndex: savedRowIndex, rowVersion: savedRow ? recordVersion(savedRow) : undefined, cashFlow, cashFlowStatus, cashFlowWarning });
+    } finally {
+      releaseImportLock?.();
+    }
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Falha ao concluir a operação." }, { status: 500 });
   }

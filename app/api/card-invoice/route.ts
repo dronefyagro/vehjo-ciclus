@@ -46,7 +46,7 @@ const cleanMerchant = (value: string) => value
 export async function POST(request: Request) {
   const rejected = rejectUnsafeMutation(request);
   if (rejected) return rejected;
-  const session = getRequestSession(request);
+  const session = await getRequestSession(request);
   if (!session || !canAccessModule(session.role, "Análise de Faturas")) return NextResponse.json({ error: "Seu perfil não possui acesso à análise de faturas." }, { status: 403 });
   try {
     const form = await request.formData();

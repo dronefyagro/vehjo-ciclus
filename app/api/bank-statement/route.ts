@@ -4,6 +4,8 @@ import { rejectUnsafeMutation } from "../../lib/api-guard";
 import { getRequestSession } from "../../lib/auth";
 import { canAccessModule } from "../../lib/access-control";
 import { loadPdfReader } from "../../lib/pdf-reader";
+import { parseBankCsv, type BankCsvRejection } from "../../lib/bank-csv";
+import { BANK_STATEMENT_MAX_FILE_BYTES, BANK_STATEMENT_MAX_REQUEST_BYTES, uploadLimitMb } from "../../lib/upload-limits";
 import {
   classifyBankMigration,
   extractBankDocument,
@@ -38,34 +40,6 @@ const parseOfx = (text: string): RawTransaction[] => [...text.matchAll(/<STMTTRN
   const document = extractBankDocument(description);
   return { date: isoDate(tag(block, "DTPOSTED")), amount: Math.abs(signed), movement: (signed >= 0 ? "credit" : "debit") as Movement, description, counterparty: name || memo || "Não identificado", document, externalId: tag(block, "FITID") };
 }).filter((item) => item.date && item.amount);
-
-const parseCsvLine = (line: string, delimiter: string) => {
-  const cells: string[] = []; let current = ""; let quoted = false;
-  for (let index = 0; index < line.length; index += 1) {
-    const char = line[index];
-    if (char === '"' && line[index + 1] === '"') { current += '"'; index += 1; }
-    else if (char === '"') quoted = !quoted;
-    else if (char === delimiter && !quoted) { cells.push(current.trim()); current = ""; }
-    else current += char;
-  }
-  cells.push(current.trim()); return cells;
-};
-const parseCsv = (text: string): RawTransaction[] => {
-  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/).filter((line) => line.trim());
-  if (lines.length < 2) return [];
-  const delimiter = [";", "\t", ","].sort((a, b) => (lines[0].split(b).length - lines[0].split(a).length))[0];
-  const headers = parseCsvLine(lines[0], delimiter).map(normalize);
-  const find = (...names: RegExp[]) => headers.findIndex((header) => names.some((pattern) => pattern.test(header)));
-  const dateIndex = find(/^data/, /date/), descriptionIndex = find(/descricao|historico|lancamento|estabelecimento|favorecido|memo|name/), documentIndex = find(/cpf|cnpj|documento/), idIndex = find(/^id$|identificador|fitid/);
-  const valueIndex = find(/^valor$|amount|valor lancamento/), creditIndex = find(/credito|entrada|recebimento/), debitIndex = find(/debito|saida|pagamento/), typeIndex = find(/^tipo$|natureza|movimento/);
-  if (dateIndex < 0 || (valueIndex < 0 && creditIndex < 0 && debitIndex < 0)) return [];
-  return lines.slice(1).map((line) => {
-    const cells = parseCsvLine(line, delimiter); const credit = creditIndex >= 0 ? money(cells[creditIndex]) : 0; const debit = debitIndex >= 0 ? money(cells[debitIndex]) : 0; const signed = valueIndex >= 0 ? money(cells[valueIndex]) : credit || -Math.abs(debit);
-    const type = normalize(cells[typeIndex] ?? ""); const movement: Movement = credit > 0 || signed > 0 || /credito|entrada|recebid/.test(type) ? "credit" : "debit";
-    const description = cells[descriptionIndex] || "Não identificado";
-    return { date: isoDate(cells[dateIndex]), amount: Math.abs(signed || debit), movement, description, counterparty: description, document: cells[documentIndex], externalId: cells[idIndex] } as RawTransaction;
-  }).filter((item) => item.date && item.amount);
-};
 
 type PdfTextItem = { str?: string; transform?: number[]; width?: number };
 const extractPdf = async (data: Uint8Array) => {
@@ -120,26 +94,34 @@ const parsePdfBlocks = (text: string): RawTransaction[] => {
 };
 
 export async function POST(request: Request) {
-  const rejected = rejectUnsafeMutation(request, 16 * 1024 * 1024);
+  const rejected = rejectUnsafeMutation(request, BANK_STATEMENT_MAX_REQUEST_BYTES);
   if (rejected) return rejected;
-  const session = getRequestSession(request);
+  const session = await getRequestSession(request);
   if (!session || !canAccessModule(session.role, "Importar Extrato")) return NextResponse.json({ error: "Seu perfil não possui acesso à importação de extratos." }, { status: 403 });
   try {
     const form = await request.formData(); const file = form.get("file"); if (!(file instanceof File)) return NextResponse.json({ error: "Selecione um extrato bancário." }, { status: 400 });
-    if (file.size > 15 * 1024 * 1024) return NextResponse.json({ error: "O extrato deve ter no máximo 15 MB." }, { status: 400 });
+    if (file.size > BANK_STATEMENT_MAX_FILE_BYTES) return NextResponse.json({ error: `O extrato deve ter no máximo ${uploadLimitMb(BANK_STATEMENT_MAX_FILE_BYTES)}.` }, { status: 413 });
     const extension = file.name.split(".").pop()?.toLowerCase() ?? ""; const allowed = ["pdf", "ofx", "qfx", "csv", "txt"];
     if (!allowed.includes(extension)) return NextResponse.json({ error: "Use um extrato em PDF, OFX, QFX, CSV ou TXT." }, { status: 400 });
     const learnedRules = new Map<string, LearnedRule>();
     try { for (const rule of JSON.parse(String(form.get("rules") || "[]")) as LearnedRule[]) if (rule.key) learnedRules.set(rule.key, rule); } catch { /* regras inválidas são ignoradas com segurança */ }
-    const bytes = new Uint8Array(await file.arrayBuffer()); let text = ""; let pages = 0; let transactions: RawTransaction[] = []; let parser = "";
+    const bytes = new Uint8Array(await file.arrayBuffer()); let text = ""; let pages = 0; let transactions: RawTransaction[] = []; let parser = ""; let rejectedRows: BankCsvRejection[] = []; let importSummary: { total: number; accepted: number; rejected: number } | undefined;
     if (extension === "pdf") { const extracted = await extractPdf(bytes); text = extracted.text; pages = extracted.pages; transactions = parsePdfBlocks(text); parser = "PDF adaptativo"; }
-    else { text = new TextDecoder("utf-8").decode(bytes); if (/OFX|STMTTRN/i.test(text) || extension === "ofx" || extension === "qfx") { transactions = parseOfx(text); parser = "OFX/QFX"; } else { transactions = parseCsv(text); parser = "CSV/TXT adaptativo"; } }
+    else { text = new TextDecoder("utf-8").decode(bytes); if (/OFX|STMTTRN/i.test(text) || extension === "ofx" || extension === "qfx") { transactions = parseOfx(text); parser = "OFX/QFX"; } else { const csv = parseBankCsv(text); transactions = csv.transactions; rejectedRows = csv.rejected; importSummary = csv.summary; parser = "CSV/TXT adaptativo"; } }
     if (!transactions.length) return NextResponse.json({ error: "Não foi possível reconhecer movimentações neste formato. Verifique se o PDF possui texto selecionável ou exporte o extrato em OFX/CSV." }, { status: 422 });
     const { bank, account, accountLabel } = identifyBankAccount({ text, fileName: file.name, extension }); const companyDocument = text.match(/(?:CNPJ|CPF)[^\d]{0,12}(\d{2}\.?\d{3}\.?\d{3}\/\d{4}-?\d{2}|\d{3}\.?\d{3}\.?\d{3}-?\d{2})/i)?.[1] ?? "";
-    const externalIds = new Set<string>();
-    const unique = transactions.filter((transaction) => { if (!transaction.externalId) return true; if (externalIds.has(transaction.externalId)) return false; externalIds.add(transaction.externalId); return true; });
+    const externalIds = new Map<string, RawTransaction>();
+    const unique = transactions.filter((transaction) => {
+      if (!transaction.externalId) return true;
+      const previous = externalIds.get(transaction.externalId);
+      if (!previous) { externalIds.set(transaction.externalId, transaction); return true; }
+      const same = previous.date === transaction.date && previous.movement === transaction.movement && Math.abs(previous.amount - transaction.amount) < 0.005;
+      rejectedRows.push({ line: transaction.sourceLine ?? 0, reason: same ? `ID bancário ${transaction.externalId} repetido no próprio arquivo.` : `ID bancário ${transaction.externalId} aparece com dados contraditórios; confira no banco.`, raw: transaction.description.slice(0, 500) });
+      return false;
+    });
     const classified = reconcileRelatedBankPairs(unique.map((transaction, index) => { const result = classifyBankMigration(transaction, accountLabel, companyDocument, learnedRules); return { ...result, id: transaction.externalId || `${result.id}|${index + 1}` }; }));
-    return NextResponse.json({ fileName: file.name, bank, account, accountLabel, companyDocument, parser, pages, transactions: classified, totals: { credits: classified.filter((item) => item.movement === "credit").reduce((sum, item) => sum + item.amount, 0), debits: classified.filter((item) => item.movement === "debit").reduce((sum, item) => sum + item.amount, 0) }, confidence: { high: classified.filter((item) => item.confidence === "Alta").length, medium: classified.filter((item) => item.confidence === "Média").length, low: classified.filter((item) => item.confidence === "Baixa").length } });
+    const summary = importSummary ? { ...importSummary, accepted: classified.length, rejected: rejectedRows.length } : { total: transactions.length, accepted: classified.length, rejected: rejectedRows.length };
+    return NextResponse.json({ fileName: file.name, bank, account, accountLabel, companyDocument, parser, pages, transactions: classified, rejectedRows, importSummary: summary, totals: { credits: classified.filter((item) => item.movement === "credit").reduce((sum, item) => sum + item.amount, 0), debits: classified.filter((item) => item.movement === "debit").reduce((sum, item) => sum + item.amount, 0) }, confidence: { high: classified.filter((item) => item.confidence === "Alta").length, medium: classified.filter((item) => item.confidence === "Média").length, low: classified.filter((item) => item.confidence === "Baixa").length } });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Não foi possível interpretar o extrato." }, { status: 500 });
   }

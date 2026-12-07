@@ -5,7 +5,7 @@ import { getRequestSession } from "../../lib/auth";
 import { canAccessModule } from "../../lib/access-control";
 
 export async function GET(request: Request) {
-  const session = getRequestSession(request);
+  const session = await getRequestSession(request);
   if (!session || !canAccessModule(session.role, "Tributação")) return NextResponse.json({ error: "Seu perfil não possui acesso à Tributação." }, { status: 403 });
   return NextResponse.json({
     service: "Ciclus Tax Engine",
@@ -19,7 +19,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const rejected = rejectUnsafeMutation(request);
   if (rejected) return rejected;
-  const session = getRequestSession(request);
+  const session = await getRequestSession(request);
   if (!session || !canAccessModule(session.role, "Tributação")) return NextResponse.json({ error: "Seu perfil não possui acesso à Tributação." }, { status: 403 });
   return NextResponse.json(
     {

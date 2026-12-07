@@ -5,6 +5,7 @@ import {
   FINANCIAL_CLASSIFICATION_SEED,
   FINANCIAL_CLASSIFICATIONS_SHEET,
 } from "./financial-classifications";
+import { readSheetRowsPaginated } from "./sheet-pagination";
 
 export type SheetRow = string[];
 
@@ -12,6 +13,8 @@ export type VehjoData = {
   connected: boolean;
   updatedAt: string;
   error?: string;
+  partial?: boolean;
+  warnings?: string[];
   sheets: Record<string, SheetRow[]>;
 };
 
@@ -150,33 +153,30 @@ export async function getVehjoData(): Promise<VehjoData> {
       authorization: `Bearer ${token}`,
       "content-type": "application/json",
     });
-    const params = new URLSearchParams();
     const requiredSheets = SHEET_NAMES.filter((name) => name !== INVOICE_ANALYSIS_SHEET);
-    for (const name of requiredSheets) params.append("ranges", `'${name}'!A1:Z5000`);
-    params.set("majorDimension", "ROWS");
-    params.set("valueRenderOption", "FORMATTED_VALUE");
-    const response = await fetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchGet?${params}`,
-      { headers: { authorization: `Bearer ${token}` }, next: { revalidate: 60 } },
-    );
-    if (!response.ok) throw new Error("A planilha não autorizou a leitura pela plataforma.");
-    const body = (await response.json()) as {
-      valueRanges?: Array<{ range: string; values?: SheetRow[] }>;
-    };
     const sheets: Record<string, SheetRow[]> = {};
+    const warnings: string[] = [];
+    const authorization = { authorization: `Bearer ${token}` };
+    const loaded = await Promise.allSettled(requiredSheets.map((name) => readSheetRowsPaginated(spreadsheetId, authorization, name)));
     requiredSheets.forEach((name, index) => {
-      sheets[name] = body.valueRanges?.[index]?.values ?? [];
+      const result = loaded[index];
+      if (result.status === "fulfilled") {
+        sheets[name] = result.value.rows;
+        if (result.value.partial) warnings.push(`${name}: leitura parcial após 1.000.000 de linhas.`);
+      } else {
+        sheets[name] = [];
+        warnings.push(`${name}: leitura indisponível; os totais desta aba não são definitivos.`);
+      }
     });
-    const analysisRange = encodeURIComponent(`'${INVOICE_ANALYSIS_SHEET}'!A1:M5000`);
-    const analysisResponse = await fetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${analysisRange}?majorDimension=ROWS&valueRenderOption=FORMATTED_VALUE`,
-      { headers: { authorization: `Bearer ${token}` }, next: { revalidate: 60 } },
-    );
-    if (analysisResponse.ok) {
-      const analysis = await analysisResponse.json() as { values?: SheetRow[] };
-      sheets[INVOICE_ANALYSIS_SHEET] = analysis.values?.length ? analysis.values : [[...INVOICE_ANALYSIS_HEADERS]];
-    } else sheets[INVOICE_ANALYSIS_SHEET] = [[...INVOICE_ANALYSIS_HEADERS]];
-    return { connected: true, sheets, updatedAt: new Date().toISOString() };
+    try {
+      const analysis = await readSheetRowsPaginated(spreadsheetId, authorization, INVOICE_ANALYSIS_SHEET, "A", "M");
+      sheets[INVOICE_ANALYSIS_SHEET] = analysis.rows.length ? analysis.rows : [[...INVOICE_ANALYSIS_HEADERS]];
+      if (analysis.partial) warnings.push(`${INVOICE_ANALYSIS_SHEET}: leitura parcial após 1.000.000 de linhas.`);
+    } catch {
+      sheets[INVOICE_ANALYSIS_SHEET] = [[...INVOICE_ANALYSIS_HEADERS]];
+      warnings.push(`${INVOICE_ANALYSIS_SHEET}: leitura indisponível; os totais desta aba não são definitivos.`);
+    }
+    return { connected: true, sheets, updatedAt: new Date().toISOString(), partial: warnings.length > 0, warnings };
   } catch (error) {
     return {
       connected: false,
