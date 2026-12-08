@@ -11,6 +11,7 @@ import { latestUserRows } from "../app/lib/platform-user-records.ts";
 import { BANK_STATEMENT_MAX_FILE_BYTES, FISCAL_DOCUMENT_MAX_FILE_BYTES, uploadWithinLimit } from "../app/lib/upload-limits.ts";
 import { classificationAppliesTo, clearDependentClassificationValues, localizedNumbersEqual, normalizeFinancialAmount, orderedFinancialFieldIndexes, previousClassificationFields } from "../app/lib/financial-form.ts";
 import { canAccessModule } from "../app/lib/access-control.ts";
+import { matchesRecoveryPassword, matchesStoredPassword } from "../app/lib/platform-password.ts";
 
 test("valores financeiros brasileiros são normalizados igualmente em contas a pagar e receber", () => {
   assert.equal(normalizeFinancialAmount("R$ 2.461,40"), "2461.4");
@@ -106,6 +107,20 @@ test("a última revisão do usuário prevalece mesmo com data formatada pela pla
     ["Usuário da Plataforma", "operador", "Operador", "user", "salt-2", "hash-novo", "Ativo", "", "07/12/2026 09:30:00"],
   ];
   assert.equal(latestUserRows(rows, "Usuário da Plataforma")[0][5], "hash-novo");
+});
+
+test("credencial administrativa de recuperação continua válida quando a senha armazenada está desatualizada", async () => {
+  const recoveryPassword = "senha-recuperacao-sintetica";
+  const recoveryHash = (await import("node:crypto")).createHash("sha256").update(recoveryPassword).digest("hex");
+  assert.equal(await matchesStoredPassword(recoveryPassword, "salt-invalido", "hash-invalido", false), false);
+  assert.equal(matchesRecoveryPassword(recoveryPassword, recoveryHash), true);
+  assert.equal(matchesRecoveryPassword("senha-incorreta", recoveryHash), false);
+});
+
+test("hashes armazenados malformados falham de modo seguro sem interromper o login", async () => {
+  assert.equal(await matchesStoredPassword("qualquer", "", "", false), false);
+  assert.equal(await matchesStoredPassword("qualquer", "salt", "zz", false), false);
+  assert.equal(matchesRecoveryPassword("qualquer", "hash-malformado"), false);
 });
 
 test("notas com o mesmo número e emissores diferentes não são fundidas", () => {

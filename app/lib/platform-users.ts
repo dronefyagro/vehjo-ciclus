@@ -1,11 +1,12 @@
 import "server-only";
 import { promisify } from "node:util";
-import { randomBytes, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
+import { randomBytes, scrypt as scryptCallback } from "node:crypto";
 import { getAccessToken } from "./google-sheets";
 import { readSheetRowsPaginated } from "./sheet-pagination";
 import { isUserRole, sha256Hex, type SignedSessionUser } from "./auth";
 import { USER_RECORD_KIND, type SessionUser, type UserRole } from "./access-control";
 import { latestUserRows } from "./platform-user-records";
+import { matchesRecoveryPassword, matchesStoredPassword } from "./platform-password";
 
 const scrypt = promisify(scryptCallback);
 const DEFAULT_USER = "dronefyagro";
@@ -62,13 +63,22 @@ export async function getPlatformUsers(): Promise<StoredPlatformUser[]> {
 }
 
 export async function verifyPlatformUser(username: string, password: string): Promise<SignedSessionUser | null> {
-  const user = (await getPlatformUsers()).find((item) => item.username.toLocaleLowerCase("pt-BR") === username.trim().toLocaleLowerCase("pt-BR"));
-  if (!user?.active || !user.passwordHash) return null;
-  const suppliedHash = user.source === "bootstrap"
-    ? Buffer.from(sha256Hex(password), "hex")
-    : Buffer.from(await scrypt(password, user.salt, 64) as Buffer);
-  const expectedHash = Buffer.from(user.passwordHash, "hex");
-  if (suppliedHash.length !== expectedHash.length || !timingSafeEqual(suppliedHash, expectedHash)) return null;
+  const requestedUsername = username.trim().toLocaleLowerCase("pt-BR");
+  const bootstrapUsername = process.env.CICLUS_ACCESS_USER?.trim() || DEFAULT_USER;
+  const recoveryUsernames = new Set([DEFAULT_USER, bootstrapUsername].map((value) => value.toLocaleLowerCase("pt-BR")));
+  const users = await getPlatformUsers();
+  const user = users.find((item) => item.username.toLocaleLowerCase("pt-BR") === requestedUsername)
+    ?? (recoveryUsernames.has(requestedUsername)
+      ? users.find((item) => item.username.toLocaleLowerCase("pt-BR") === bootstrapUsername.toLocaleLowerCase("pt-BR"))
+      : undefined);
+  if (!user?.active) return null;
+  const storedPasswordMatches = await matchesStoredPassword(password, user.salt, user.passwordHash, user.source === "bootstrap");
+  const recoveryHash = configuredRecoveryHash();
+  const recoveryPasswordMatches = user.role === "admin"
+    && recoveryUsernames.has(requestedUsername)
+    && Boolean(recoveryHash)
+    && matchesRecoveryPassword(password, recoveryHash);
+  if (!storedPasswordMatches && !recoveryPasswordMatches) return null;
   return { username: user.username, name: user.name, role: user.role, sessionVersion: user.sessionVersion };
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "vehjo-ciclus",
-  "version": "1.0.74",
+  "version": "1.0.75",
   "private": true,
   "engines": {
     "node": ">=22.13.0"

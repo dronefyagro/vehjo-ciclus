@@ -1,7 +1,10 @@
 export const release = {
-  version: "VC 1.0.74",
+  version: "VC 1.0.75",
   releasedAt: "08/12/2026",
   improvements: [
+    "Acesso administrativo de recuperação restaurado sem substituir a senha cadastrada",
+    "Credenciais armazenadas inválidas deixam de interromper o login",
+    "Recuperação restrita ao administrador principal ativo",
     "Contas a Pagar e Contas a Receber usam a mesma normalização monetária brasileira",
     "Filtros financeiros seguem a hierarquia lógica mesmo quando as colunas estão em outra ordem",
     "Classificações de Pagar, Receber ou Ambos são aplicadas igualmente a todos os perfis autorizados",
