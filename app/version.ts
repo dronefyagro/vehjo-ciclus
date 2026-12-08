@@ -1,7 +1,10 @@
 export const release = {
-  version: "VC 1.0.73",
-  releasedAt: "07/12/2026",
+  version: "VC 1.0.74",
+  releasedAt: "08/12/2026",
   improvements: [
+    "Contas a Pagar e Contas a Receber usam a mesma normalização monetária brasileira",
+    "Filtros financeiros seguem a hierarquia lógica mesmo quando as colunas estão em outra ordem",
+    "Classificações de Pagar, Receber ou Ambos são aplicadas igualmente a todos os perfis autorizados",
     "Importação CSV respeita a natureza Débito ou Crédito e valida datas reais sem variação de fuso",
     "Linhas rejeitadas exibem número e motivo, sem descarte silencioso",
     "Reimportação bancária usa identificador estável e grava lançamento e controle em uma única operação",

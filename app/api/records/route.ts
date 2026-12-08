@@ -12,6 +12,7 @@ import { preserveCashFlowOnFailure } from "../../lib/cash-flow";
 import { locateRecordById, recordVersion } from "../../lib/record-concurrency";
 import { acquireLocalImportLock } from "../../lib/import-lock";
 import { fiscalIdentityFromRow } from "../../lib/fiscal-identity";
+import { localizedNumbersEqual, normalizeFinancialAmount } from "../../lib/financial-form";
 
 const ACTIONS = ["create", "update", "delete", "bulk-create", "learn-bank-rules"] as const;
 type RecordAction = typeof ACTIONS[number];
@@ -55,8 +56,7 @@ const sameStoredValue = (expected: unknown, actual: unknown) => {
   if (left === right) return true;
   const leftDate = financialDate(left), rightDate = financialDate(right);
   if (/^\d{4}-\d{2}-\d{2}$/.test(leftDate) && leftDate === rightDate) return true;
-  const numeric = /^-?\d+(?:[.,]\d+)?$/;
-  return numeric.test(left) && numeric.test(right) && Number(left.replace(",", ".")) === Number(right.replace(",", "."));
+  return localizedNumbersEqual(left, right);
 };
 
 const confirmStoredRow = async (spreadsheetId: string, headers: Record<string, string>, sheet: string, rowIndex: number, expected: string[]) => {
@@ -253,7 +253,7 @@ export async function POST(request: Request) {
       const submittedRows = accepted.map(({ source }, index) => {
         const submitted = [...source];
         submitted[0] = String(highestCode + index + 1);
-        if (sheet === "Contas a Pagar") submitted[14] = String(financialNumber(submitted[14]));
+        if (financialSheet) submitted[14] = normalizeFinancialAmount(submitted[14]);
         completeFinancialPeriod(sheet, submitted);
         return submitted;
       });
@@ -303,7 +303,7 @@ export async function POST(request: Request) {
         submittedValues[9] = `=IF(A${targetRow}="";"";H${targetRow}*I${targetRow})`;
         submittedValues[10] = `=IF(A${targetRow}="";"";G${targetRow}-TODAY())`;
       }
-      if (sheet === "Contas a Pagar") submittedValues[14] = String(financialNumber(submittedValues[14]));
+      if (sheet === "Contas a Receber" || sheet === "Contas a Pagar") submittedValues[14] = normalizeFinancialAmount(submittedValues[14]);
       completeFinancialPeriod(sheet, submittedValues);
       const inputOption = sheet === "Contratos" ? "USER_ENTERED" : "RAW";
       if (sheet === "Configurações") {
@@ -340,7 +340,7 @@ export async function POST(request: Request) {
         submittedValues[9] = `=IF(A${targetRowIndex}="";"";H${targetRowIndex}*I${targetRowIndex})`;
         submittedValues[10] = `=IF(A${targetRowIndex}="";"";G${targetRowIndex}-TODAY())`;
       }
-      if (sheet === "Contas a Pagar") submittedValues[14] = String(financialNumber(submittedValues[14]));
+      if (sheet === "Contas a Receber" || sheet === "Contas a Pagar") submittedValues[14] = normalizeFinancialAmount(submittedValues[14]);
       completeFinancialPeriod(sheet, submittedValues);
       const range = encodeURIComponent(`'${sheet}'!A${targetRowIndex}:${column(submittedValues.length)}${targetRowIndex}`);
       const inputOption = sheet === "Contratos" ? "USER_ENTERED" : "RAW";

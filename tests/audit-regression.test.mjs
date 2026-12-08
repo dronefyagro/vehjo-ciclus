@@ -9,6 +9,37 @@ import { fiscalDocumentIdentity } from "../app/lib/fiscal-identity.ts";
 import { readSheetRowsPaginated } from "../app/lib/sheet-pagination.ts";
 import { latestUserRows } from "../app/lib/platform-user-records.ts";
 import { BANK_STATEMENT_MAX_FILE_BYTES, FISCAL_DOCUMENT_MAX_FILE_BYTES, uploadWithinLimit } from "../app/lib/upload-limits.ts";
+import { classificationAppliesTo, clearDependentClassificationValues, localizedNumbersEqual, normalizeFinancialAmount, orderedFinancialFieldIndexes, previousClassificationFields } from "../app/lib/financial-form.ts";
+import { canAccessModule } from "../app/lib/access-control.ts";
+
+test("valores financeiros brasileiros são normalizados igualmente em contas a pagar e receber", () => {
+  assert.equal(normalizeFinancialAmount("R$ 2.461,40"), "2461.4");
+  assert.equal(localizedNumbersEqual("2.461,40", "2461.4"), true);
+  assert.equal(localizedNumbersEqual("R$ 2.461,40", "2461,40"), true);
+});
+
+test("classificações respeitam aplicação e ficam disponíveis a todos os perfis autorizados", () => {
+  for (const role of ["admin", "supervisor", "user"]) {
+    assert.equal(canAccessModule(role, "Contas a Receber"), true);
+    assert.equal(canAccessModule(role, "Contas a Pagar"), true);
+    assert.equal(canAccessModule(role, "Classificações Financeiras"), true);
+  }
+  assert.equal(classificationAppliesTo("Ambos", "Contas a Receber"), true);
+  assert.equal(classificationAppliesTo("Ambos", "Contas a Pagar"), true);
+  assert.equal(classificationAppliesTo("Contas a Receber", "Contas a Receber"), true);
+  assert.equal(classificationAppliesTo("Contas a Receber", "Contas a Pagar"), false);
+  assert.equal(classificationAppliesTo("Contas a Pagar", "Contas a Pagar"), true);
+  assert.equal(classificationAppliesTo("Contas a Pagar", "Contas a Receber"), false);
+});
+
+test("cascata financeira segue a hierarquia mesmo quando as colunas estão fora de ordem", () => {
+  const headers = ["Código", "Contabilidade", "Conta Corrente", "Tipo Contábil", "Empenho", "Categoria Contábil", "Centro de Custo"];
+  const values = ["1", "Receita", "Cliente", "Receita Serviço", "Aplicação", "Controle Biológico", "Drone Agrícola"];
+  assert.deepEqual(previousClassificationFields("Categoria Contábil"), ["Tipo Contábil", "Conta Corrente", "Contabilidade"]);
+  assert.deepEqual(clearDependentClassificationValues(headers, values, 3), ["1", "", "", "Receita Serviço", "", "", ""]);
+  assert.deepEqual(clearDependentClassificationValues(headers, values, 5), ["1", "Receita", "Cliente", "Receita Serviço", "", "Controle Biológico", ""]);
+  assert.deepEqual(orderedFinancialFieldIndexes(headers), [0, 3, 2, 1, 5, 6, 4]);
+});
 
 test("CSV respeita Débito positivo em módulo e preserva data ISO", () => {
   const parsed = parseBankCsv("Data;Natureza;Valor;Descrição;ID\n2026-11-16;Débito;123,45;Fornecedor A;tx-1");
