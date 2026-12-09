@@ -267,6 +267,19 @@ test("oferece análise automática de despesas com recorrência e Pareto", async
   assert.match(expenseAnalysis, /Alimentação/);
 });
 
+test("oferece extratos completos de contas a receber e contas a pagar por participante", async () => {
+  const [dashboard, statements, styles] = await Promise.all([read("app/dashboard-client.tsx"), read("app/financial-statements.tsx"), read("app/enhancements.css")]);
+  assert.match(dashboard, /active === "Relatórios Financeiro" \? <FinancialStatements/);
+  assert.match(statements, /Extrato de Contas a Receber/);
+  assert.match(statements, /Extrato de Contas a Pagar/);
+  assert.match(statements, /Cliente \/ pagador/);
+  assert.match(statements, /Fornecedor \/ beneficiário/);
+  assert.match(statements, /Salvar em PDF/);
+  assert.match(statements, /Centro de custo/);
+  assert.match(statements, /Acumulado/);
+  assert.match(styles, /@page financial-statement\{size:A4 landscape/);
+});
+
 test("mantém os nomes das colunas visíveis nos grids financeiros", async () => {
   const [dashboard, styles] = await Promise.all([read("app/dashboard-client.tsx"), read("app/enhancements.css")]);
   assert.match(dashboard, /visibleHeaders\.map\(\(header, index\) => <th/);

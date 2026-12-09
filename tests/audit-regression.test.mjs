@@ -12,6 +12,7 @@ import { BANK_STATEMENT_MAX_FILE_BYTES, FISCAL_DOCUMENT_MAX_FILE_BYTES, uploadWi
 import { classificationAppliesTo, clearDependentClassificationValues, localizedNumbersEqual, normalizeFinancialAmount, orderedFinancialFieldIndexes, previousClassificationFields } from "../app/lib/financial-form.ts";
 import { canAccessModule } from "../app/lib/access-control.ts";
 import { matchesRecoveryPassword, matchesStoredPassword } from "../app/lib/platform-password.ts";
+import { buildFinancialStatementRecords, statementSettled } from "../app/lib/financial-statements.ts";
 
 test("valores financeiros brasileiros são normalizados igualmente em contas a pagar e receber", () => {
   assert.equal(normalizeFinancialAmount("R$ 2.461,40"), "2461.4");
@@ -128,6 +129,22 @@ test("datas do fluxo são validadas sem depender do fuso do servidor", () => {
   assert.equal(normalizeCashFlowDate("08/12/2026"), "2026-12-08");
   assert.equal(normalizeCashFlowDate("31/02/2026"), null);
   assert.equal(normalizeCashFlowDate(""), null);
+});
+
+test("extratos financeiros agrupam receber por cliente e pagar por fornecedor", () => {
+  const headers = ["Sequência", "Data", "Contabilidade", "Ano", "Mês", "Empresa", "Conta Corrente", "Tipo Contábil", "Categoria Contábil", "Centro de Custo", "Empenho", "Origem", "CC Pagador", "Destino", "Valor", "Status", "Ano de Exercício"];
+  const data = { connected: true, updatedAt: "2026-12-09", sheets: {
+    "Contas a Receber": [headers, ["1", "09/12/2026", "Receita", "2026", "DEZ", "Dronefy", "Cliente", "Receita Serviço", "Monitoramento", "Operação", "Contrato", "Dronefy", "Cliente Alfa", "Dronefy", "R$ 1.494,82", "Recebido", "2026"]],
+    "Contas a Pagar": [headers, ["2", "2026-12-09", "Despesa", "2026", "DEZ", "Dronefy", "Empresa", "Despesa Fixa", "Administrativo", "Sede", "Energia", "Dronefy", "Dronefy", "Fornecedor Beta", "R$ 592,10", "A pagar", "2026"]],
+  } };
+  const receive = buildFinancialStatementRecords(data, "receive"), payable = buildFinancialStatementRecords(data, "payable");
+  assert.equal(receive[0].counterparty, "Cliente Alfa");
+  assert.equal(receive[0].date, "2026-12-09");
+  assert.equal(receive[0].value, 1494.82);
+  assert.equal(statementSettled(receive[0].status, "receive"), true);
+  assert.equal(payable[0].counterparty, "Fornecedor Beta");
+  assert.equal(payable[0].value, 592.1);
+  assert.equal(statementSettled(payable[0].status, "payable"), false);
 });
 
 test("edição concorrente detecta versão desatualizada por ID estável", () => {

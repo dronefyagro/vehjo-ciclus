@@ -1,7 +1,13 @@
 export const release = {
-  version: "VC 1.0.78",
-  releasedAt: "08/12/2026",
+  version: "VC 1.0.79",
+  releasedAt: "09/12/2026",
   improvements: [
+    "Novos extratos financeiros de Contas a Receber e Contas a Pagar por participante",
+    "Filtros por cliente, pagador, fornecedor, beneficiário, período, status e pesquisa livre",
+    "Informações contábeis, categorias, centros de custo, empenhos, origem e destino reunidas no relatório",
+    "Valores totais, realizados, pendentes e acumulados calculados automaticamente",
+    "Relatórios agrupados por participante com layout profissional e identidade Dronefy",
+    "Emissão em PDF no formato A4 paisagem com cabeçalho e totalizadores",
     "Registros antigos incompletos deixam de bloquear a atualização integral do Fluxo de Caixa",
     "Lançamentos válidos são sincronizados mesmo quando outra aba contém uma linha pendente de conferência",
     "Data, tipo e valor são validados individualmente antes de compor a projeção financeira",

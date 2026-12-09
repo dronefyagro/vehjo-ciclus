@@ -1,0 +1,58 @@
+"use client";
+
+import Image from "next/image";
+import { Fragment, useMemo, useState } from "react";
+import type { VehjoData } from "./lib/google-sheets";
+import { buildFinancialStatementRecords, normalizeStatementText, statementSettled, type StatementKind, type StatementRecord } from "./lib/financial-statements";
+
+const brazilianDate = (value: string) => value ? value.split("-").reverse().join("/") : "—";
+const brl = (value: number) => value.toLocaleString("pt-BR", { style: "currency", currency: "BRL", minimumFractionDigits: 2 });
+export default function FinancialStatements({ data }: { data: VehjoData }) {
+  const [kind, setKind] = useState<StatementKind>("receive");
+  const [counterparty, setCounterparty] = useState("Todos");
+  const [start, setStart] = useState("");
+  const [end, setEnd] = useState("");
+  const [status, setStatus] = useState("Todos");
+  const [query, setQuery] = useState("");
+  const records = useMemo(() => buildFinancialStatementRecords(data, kind), [data, kind]);
+  const counterparties = useMemo(() => [...new Set(records.map((record) => record.counterparty))].sort((a, b) => a.localeCompare(b, "pt-BR")), [records]);
+  const statuses = useMemo(() => [...new Set(records.map((record) => record.status).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt-BR")), [records]);
+  const filtered = useMemo(() => records.filter((record) => (
+    (counterparty === "Todos" || record.counterparty === counterparty)
+    && (!start || (record.date && record.date >= start))
+    && (!end || (record.date && record.date <= end))
+    && (status === "Todos" || record.status === status)
+    && (!query || Object.values(record).some((value) => normalizeStatementText(value).includes(normalizeStatementText(query))))
+  )), [records, counterparty, start, end, status, query]);
+  const grouped = useMemo(() => {
+    const result = new Map<string, StatementRecord[]>();
+    for (const record of filtered) result.set(record.counterparty, [...(result.get(record.counterparty) ?? []), record]);
+    return [...result.entries()].sort(([left], [right]) => left.localeCompare(right, "pt-BR")).map(([name, rows]) => [name, rows.sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id, "pt-BR"))] as const);
+  }, [filtered]);
+  const total = filtered.reduce((sum, record) => sum + record.value, 0);
+  const realized = filtered.filter((record) => statementSettled(record.status, kind)).reduce((sum, record) => sum + record.value, 0);
+  const outstanding = total - realized;
+  const label = kind === "receive" ? "Contas a Receber" : "Contas a Pagar";
+  const personLabel = kind === "receive" ? "Cliente / pagador" : "Fornecedor / beneficiário";
+  const periodLabel = start || end ? `${start ? brazilianDate(start) : "início"} a ${end ? brazilianDate(end) : "hoje"}` : "Todo o período";
+  const generatedAt = new Date().toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+
+  return <div className="module-page financial-statements-page">
+    <div className="module-intro statement-screen-header"><div className="module-title"><span className="module-icon">R$</span><div><span>CENTRAL DE RELATÓRIOS</span><h2>Extratos financeiros</h2><p>Movimentações completas por cliente, pagador, fornecedor ou beneficiário</p></div></div><button className="primary-action" onClick={() => window.print()}>Salvar em PDF</button></div>
+    <div className="statement-type-selector" role="tablist" aria-label="Tipo de extrato financeiro"><button type="button" role="tab" aria-selected={kind === "receive"} className={kind === "receive" ? "active" : ""} onClick={() => { setKind("receive"); setCounterparty("Todos"); setStatus("Todos"); }}>Extrato de Contas a Receber</button><button type="button" role="tab" aria-selected={kind === "payable"} className={kind === "payable" ? "active" : ""} onClick={() => { setKind("payable"); setCounterparty("Todos"); setStatus("Todos"); }}>Extrato de Contas a Pagar</button></div>
+    <div className="statement-filters">
+      <label><span>{personLabel}</span><select value={counterparty} onChange={(event) => setCounterparty(event.target.value)}><option>Todos</option>{counterparties.map((item) => <option key={item}>{item}</option>)}</select></label>
+      <label><span>Data inicial</span><input type="date" value={start} onChange={(event) => setStart(event.target.value)}/></label>
+      <label><span>Data final</span><input type="date" value={end} onChange={(event) => setEnd(event.target.value)}/></label>
+      <label><span>Status</span><select value={status} onChange={(event) => setStatus(event.target.value)}><option>Todos</option>{statuses.map((item) => <option key={item}>{item}</option>)}</select></label>
+      <label><span>Pesquisa</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Documento, categoria, origem..."/></label>
+    </div>
+    <section className="statement-document">
+      <header className="statement-print-header"><div className="statement-company"><Image src="/dronefy-logo.png" alt="Dronefy" width={58} height={58}/><div><strong>DRONEFY</strong><span>Prestação de Serviços Drones Agrícolas Ltda.</span></div></div><div><small>EXTRATO FINANCEIRO</small><h3>{label}</h3><span>{periodLabel} · Emitido em {generatedAt}</span></div></header>
+      <div className="statement-identification"><div><span>{personLabel}</span><strong>{counterparty}</strong></div><div><span>Período</span><strong>{periodLabel}</strong></div><div><span>Quantidade</span><strong>{filtered.length.toLocaleString("pt-BR")} lançamento(s)</strong></div></div>
+      <div className="statement-kpis"><article><span>Valor total</span><strong>{brl(total)}</strong></article><article><span>{kind === "receive" ? "Recebido" : "Pago"}</span><strong>{brl(realized)}</strong></article><article><span>{kind === "receive" ? "A receber" : "A pagar"}</span><strong>{brl(outstanding)}</strong></article><article><span>Participantes</span><strong>{grouped.length.toLocaleString("pt-BR")}</strong></article></div>
+      <div className="statement-table-wrap"><table className="statement-table"><thead><tr><th>Data</th><th>Documento</th><th>Empresa</th><th>Exercício</th><th>Contabilidade</th><th>Conta corrente</th><th>Tipo contábil</th><th>Categoria contábil</th><th>Centro de custo</th><th>Empenho</th><th>Relação do custo</th><th>Comportamento</th><th>Origem</th><th>CC pagador</th><th>Destino</th><th>Valor</th><th>Status</th><th>Acumulado</th></tr></thead><tbody>{grouped.length ? grouped.map(([name, rows]) => { let accumulated = 0; const groupTotal = rows.reduce((sum, row) => sum + row.value, 0); return <Fragment key={name}><tr className="statement-group"><td colSpan={18}><strong>{name}</strong><span>{rows.length} lançamento(s) · {brl(groupTotal)}</span></td></tr>{rows.map((record, index) => { accumulated += record.value; return <tr key={`${record.id}-${record.date}-${index}`}><td>{brazilianDate(record.date)}</td><td>{record.id || "—"}</td><td>{record.company || "—"}</td><td>{record.exerciseYear || "—"}</td><td>{record.accounting || "—"}</td><td>{record.account || "—"}</td><td>{record.accountingType || "—"}</td><td>{record.category || "—"}</td><td>{record.costCenter || "—"}</td><td>{record.commitment || "—"}</td><td>{record.costRelation || "—"}</td><td>{record.costBehavior || "—"}</td><td>{record.origin || "—"}</td><td>{record.payer || "—"}</td><td>{record.destination || "—"}</td><td className="statement-value">{brl(record.value)}</td><td><span className={statementSettled(record.status, kind) ? "statement-status settled" : "statement-status pending"}>{record.status || "Não informado"}</span></td><td className="statement-value">{brl(accumulated)}</td></tr>; })}</Fragment>; }) : <tr><td colSpan={18} className="statement-empty">Nenhum lançamento encontrado para os filtros selecionados.</td></tr>}</tbody><tfoot><tr><td colSpan={15}>TOTAL DO EXTRATO</td><td>{brl(total)}</td><td colSpan={2}>{filtered.length.toLocaleString("pt-BR")} lançamento(s)</td></tr></tfoot></table></div>
+      <footer className="statement-footer"><span>VEJHO Ciclus · Gestão Integrada</span><span>Relatório gerencial gerado a partir dos lançamentos financeiros cadastrados.</span></footer>
+    </section>
+  </div>;
+}
