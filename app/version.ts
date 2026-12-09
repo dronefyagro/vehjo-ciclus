@@ -1,7 +1,11 @@
 export const release = {
-  version: "VC 1.0.75",
+  version: "VC 1.0.76",
   releasedAt: "08/12/2026",
   improvements: [
+    "Falsos conflitos de edição eliminados quando a planilha formata datas e valores monetários",
+    "Versão do registro preservada exatamente no momento em que o usuário abre a edição",
+    "Bloqueio concorrente mantido para alterações reais feitas por outro usuário",
+    "Linhas salvas retornam ao navegador com a mesma formatação usada nas leituras seguintes",
     "Acesso administrativo de recuperação restaurado sem substituir a senha cadastrada",
     "Credenciais armazenadas inválidas deixam de interromper o login",
     "Recuperação restrita ao administrador principal ativo",

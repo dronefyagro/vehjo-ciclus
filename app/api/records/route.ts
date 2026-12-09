@@ -9,7 +9,7 @@ import { canAccessSheet } from "../../lib/access-control";
 import { BANK_IMPORT_LEDGER_SHEET, ensureBankImportLedgerSheet, type BankImportEntry } from "../../lib/bank-import-ledger";
 import { bankImportKey } from "../../lib/bank-migration";
 import { preserveCashFlowOnFailure } from "../../lib/cash-flow";
-import { locateRecordById, recordVersion } from "../../lib/record-concurrency";
+import { locateRecordById, recordVersion, recordVersionMatches } from "../../lib/record-concurrency";
 import { acquireLocalImportLock } from "../../lib/import-lock";
 import { fiscalIdentityFromRow } from "../../lib/fiscal-identity";
 import { localizedNumbersEqual, normalizeFinancialAmount } from "../../lib/financial-form";
@@ -67,7 +67,11 @@ const confirmStoredRow = async (spreadsheetId: string, headers: Record<string, s
   const stored = (result.values?.[0] ?? []).map((value) => String(value ?? ""));
   const mismatch = expected.some((value, index) => value !== "" && !sameStoredValue(value, stored[index]));
   if (mismatch) throw new Error("Não salvo: a base de dados não confirmou todos os campos do cadastro. Tente novamente.");
-  return Array.from({ length: expected.length }, (_, index) => stored[index] ?? "");
+  const formattedResponse = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${range}?valueRenderOption=FORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING`, { headers });
+  if (!formattedResponse.ok) throw new Error("Não salvo: o cadastro foi gravado, mas a versão atualizada não pôde ser confirmada.");
+  const formattedResult = await formattedResponse.json() as { values?: Array<Array<string | number>> };
+  const formatted = (formattedResult.values?.[0] ?? []).map((value) => String(value ?? ""));
+  return Array.from({ length: expected.length }, (_, index) => formatted[index] ?? "");
 };
 
 const normalizedFinancialKey = (row: string[]) => {
@@ -331,7 +335,7 @@ export async function POST(request: Request) {
       const located = locateRecordById(currentRows.rows, recordId);
       if (located.status === "missing") return NextResponse.json({ error: "O cadastro não existe mais. Recarregue os dados antes de continuar." }, { status: 409 });
       if (located.status === "duplicate") return NextResponse.json({ error: "Há IDs duplicados na base. A atualização foi bloqueada para preservar os dados." }, { status: 409 });
-      if (located.version !== expectedVersion) return NextResponse.json({ error: "Conflito de edição: outra pessoa alterou este cadastro. Recarregue e revise a versão mais recente." }, { status: 409 });
+      if (!recordVersionMatches(located.row, expectedVersion)) return NextResponse.json({ error: "Conflito de edição: outra pessoa alterou este cadastro. Recarregue e revise a versão mais recente." }, { status: 409 });
       const targetRowIndex = located.rowIndex;
       const submittedValues = [...values];
       if (sheet === "Contratos") {
@@ -357,7 +361,7 @@ export async function POST(request: Request) {
       const located = locateRecordById(currentRows.rows, recordId);
       if (located.status === "missing") return NextResponse.json({ error: "O cadastro não existe mais. Recarregue os dados antes de continuar." }, { status: 409 });
       if (located.status === "duplicate") return NextResponse.json({ error: "Há IDs duplicados na base. A exclusão foi bloqueada para preservar os dados." }, { status: 409 });
-      if (located.version !== expectedVersion) return NextResponse.json({ error: "Conflito de exclusão: outra pessoa alterou este cadastro. Recarregue antes de excluir." }, { status: 409 });
+      if (!recordVersionMatches(located.row, expectedVersion)) return NextResponse.json({ error: "Conflito de exclusão: outra pessoa alterou este cadastro. Recarregue antes de excluir." }, { status: 409 });
       const metadata = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties`, { headers });
       if (!metadata.ok) throw new Error("Não foi possível conferir a aba antes da exclusão.");
       const info = await metadata.json() as { sheets?: Array<{ properties: { sheetId: number; title: string } }> };

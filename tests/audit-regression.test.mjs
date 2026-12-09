@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { parseBankCsv } from "../app/lib/bank-csv.ts";
 import { withLocalImportLock } from "../app/lib/import-lock.ts";
 import { preserveCashFlowOnFailure } from "../app/lib/cash-flow.ts";
-import { locateRecordById, recordVersion } from "../app/lib/record-concurrency.ts";
+import { legacyRecordVersion, locateRecordById, recordVersion, recordVersionMatches } from "../app/lib/record-concurrency.ts";
 import { sessionIsCurrent } from "../app/lib/session-revocation.ts";
 import { fiscalDocumentIdentity } from "../app/lib/fiscal-identity.ts";
 import { readSheetRowsPaginated } from "../app/lib/sheet-pagination.ts";
@@ -91,6 +91,14 @@ test("edição concorrente detecta versão desatualizada por ID estável", () =>
   const located = locateRecordById([changed], "42");
   assert.equal(located.status, "found");
   assert.notEqual(located.version, recordVersion(original));
+});
+
+test("edição não gera falso conflito por formatação brasileira de data e moeda", () => {
+  const displayed = ["3058", "08/12/2026", "Receita", "2026", "DEZ", "Dronefy", "Cliente", "Receita Serviço", "Controle Biológico", "Drone Agrícola", "Aplicação", "Dronefy", "Cliente", "Dronefy", "R$ 6.201,24", "Recebido", "2026", "", ""];
+  const stored = ["3058", "2026-12-08", "Receita", "2026", "DEZ", "Dronefy", "Cliente", "Receita Serviço", "Controle Biológico", "Drone Agrícola", "Aplicação", "Dronefy", "Cliente", "Dronefy", "6201.24", "Recebido", "2026"];
+  assert.equal(recordVersion(displayed), recordVersion(stored));
+  assert.equal(recordVersionMatches(stored, legacyRecordVersion(stored)), true);
+  assert.notEqual(recordVersion(stored), recordVersion(stored.map((value, index) => index === 14 ? "6202.24" : value)));
 });
 
 test("sessão revogada, desativada ou com perfil alterado deixa de autorizar", () => {
