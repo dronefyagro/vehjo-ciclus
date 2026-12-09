@@ -1,7 +1,10 @@
 export const release = {
-  version: "VC 1.0.76",
+  version: "VC 1.0.77",
   releasedAt: "08/12/2026",
   improvements: [
+    "Fluxo de Caixa passa a aceitar valores monetários formatados no padrão brasileiro",
+    "Valores de Contas a Pagar e Contas a Receber são normalizados antes da projeção financeira",
+    "Validação identifica a linha exata quando um lançamento estiver realmente incompleto",
     "Falsos conflitos de edição eliminados quando a planilha formata datas e valores monetários",
     "Versão do registro preservada exatamente no momento em que o usuário abre a edição",
     "Bloqueio concorrente mantido para alterações reais feitas por outro usuário",

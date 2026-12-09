@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { parseBankCsv } from "../app/lib/bank-csv.ts";
 import { withLocalImportLock } from "../app/lib/import-lock.ts";
-import { preserveCashFlowOnFailure } from "../app/lib/cash-flow.ts";
+import { preserveCashFlowOnFailure, validateCashFlowProjection } from "../app/lib/cash-flow.ts";
 import { legacyRecordVersion, locateRecordById, recordVersion, recordVersionMatches } from "../app/lib/record-concurrency.ts";
 import { sessionIsCurrent } from "../app/lib/session-revocation.ts";
 import { fiscalDocumentIdentity } from "../app/lib/fiscal-identity.ts";
@@ -83,6 +83,28 @@ test("falha na atualização preserva o fluxo de caixa anterior", async () => {
   assert.equal(result.status, "stale");
   assert.deepEqual(result.rows, previous.map((row) => row.map(String)));
   assert.match(result.warning, /última atualização válida/);
+});
+
+test("fluxo de caixa aceita e normaliza moeda brasileira formatada", async () => {
+  const projection = [
+    ["Sequência", "Data", "Tipo", "Ano", "Mês", "Empresa", "Conta", "Tipo Contábil", "Categoria", "Centro", "Empenho", "Origem", "Pagador", "Destino", "Valor", "Status", "Exercício"],
+    ["1", "08/12/2026", "Despesa", "2026", "DEZ", "Dronefy", "Empresa", "Despesa Fixa", "Administrativo", "Consolidado", "Água", "Dronefy", "Dronefy", "Fornecedor", "R$ 6.201,24", "Pago", "2026"],
+  ];
+  const validated = validateCashFlowProjection(projection);
+  assert.equal(validated[1][14], 6201.24);
+  let written = [];
+  const result = await preserveCashFlowOnFailure([], projection, async (rows) => { written = rows; });
+  assert.equal(result.status, "updated");
+  assert.equal(written[1][14], 6201.24);
+  assert.equal(result.rows[1][14], "6201.24");
+});
+
+test("fluxo de caixa continua rejeitando lançamento realmente incompleto", () => {
+  const projection = [
+    ["Sequência", "Data", "Tipo", "Ano", "Mês", "Empresa", "Conta", "Tipo Contábil", "Categoria", "Centro", "Empenho", "Origem", "Pagador", "Destino", "Valor", "Status", "Exercício"],
+    ["1", "", "Despesa", "2026", "DEZ", "Dronefy", "Empresa", "Despesa Fixa", "Administrativo", "Consolidado", "Água", "Dronefy", "Dronefy", "Fornecedor", "R$ 51,52", "Pago", "2026"],
+  ];
+  assert.throws(() => validateCashFlowProjection(projection), /linha 2/);
 });
 
 test("edição concorrente detecta versão desatualizada por ID estável", () => {
