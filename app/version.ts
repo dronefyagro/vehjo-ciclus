@@ -1,7 +1,12 @@
 export const release = {
-  version: "VC 1.0.77",
+  version: "VC 1.0.78",
   releasedAt: "08/12/2026",
   improvements: [
+    "Registros antigos incompletos deixam de bloquear a atualização integral do Fluxo de Caixa",
+    "Lançamentos válidos são sincronizados mesmo quando outra aba contém uma linha pendente de conferência",
+    "Data, tipo e valor são validados individualmente antes de compor a projeção financeira",
+    "Datas brasileiras, ISO e seriais de planilha são normalizadas sem variação de fuso",
+    "Registros incompletos permanecem preservados na origem e são identificados por aba e linha",
     "Fluxo de Caixa passa a aceitar valores monetários formatados no padrão brasileiro",
     "Valores de Contas a Pagar e Contas a Receber são normalizados antes da projeção financeira",
     "Validação identifica a linha exata quando um lançamento estiver realmente incompleto",

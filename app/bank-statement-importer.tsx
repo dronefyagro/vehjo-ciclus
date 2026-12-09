@@ -44,7 +44,7 @@ type Analysis = {
 };
 
 type LearnedRule = { key: string; target: string; category: string; costRelation?: string; costBehavior?: string; origin?: string; destination?: string; bank?: string };
-type ImportResult = { error?: string; rows?: string[][]; cashFlow?: string[][]; duplicates?: number; cashFlowWarning?: string };
+type ImportResult = { error?: string; rows?: string[][]; cashFlow?: string[][]; duplicates?: number; cashFlowWarning?: string; cashFlowNotice?: string };
 
 const normalize = (value = "") => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-zA-Z0-9]+/g, " ").trim().toLowerCase();
 const brl = (value: number) => value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -149,7 +149,7 @@ export default function BankStatementImporter({ sheets, configRows, onClose, onI
 
   const commit = async () => {
     if (!selected.length) return setError("Selecione e confira ao menos uma movimentação nova.");
-    setImporting(true); setError(""); const updates: Record<string, string[][]> = {}; const warnings = new Set<string>(); let cashFlow: string[][] | undefined; let imported = 0; let duplicates = 0;
+    setImporting(true); setError(""); const updates: Record<string, string[][]> = {}; const warnings = new Set<string>(); const notices = new Set<string>(); let cashFlow: string[][] | undefined; let imported = 0; let duplicates = 0;
     try {
       for (const target of ["Contas a Receber", "Contas a Pagar", "Transferências"] as const) {
         const group = selected.filter((item) => item.target === target); if (!group.length) continue;
@@ -160,7 +160,7 @@ export default function BankStatementImporter({ sheets, configRows, onClose, onI
           const response = await fetch("/api/records", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "bulk-create", sheet: target, rows: batch, bankImports }) });
           const result = await parseResponse<ImportResult>(response); if (!response.ok) throw new Error(result.error || `Não foi possível atualizar ${target}.`);
           updates[target] = [...(updates[target] ?? []), ...(result.rows ?? [])];
-          imported += result.rows?.length ?? 0; duplicates += result.duplicates ?? 0; if (result.cashFlow) cashFlow = result.cashFlow; if (result.cashFlowWarning) warnings.add(result.cashFlowWarning);
+          imported += result.rows?.length ?? 0; duplicates += result.duplicates ?? 0; if (result.cashFlow) cashFlow = result.cashFlow; if (result.cashFlowWarning) warnings.add(result.cashFlowWarning); if (result.cashFlowNotice) notices.add(result.cashFlowNotice);
         }
       }
       if (learn) {
@@ -170,7 +170,7 @@ export default function BankStatementImporter({ sheets, configRows, onClose, onI
           const result = await parseResponse<{ error?: string }>(response); if (!response.ok) throw new Error(result.error || "Os lançamentos foram salvos, mas as regras não foram atualizadas.");
         }
       }
-      if (warnings.size) window.alert([...warnings].join("\n"));
+      if (warnings.size || notices.size) window.alert([...warnings, ...notices].join("\n"));
       onImported(updates, cashFlow, imported, duplicates);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Não foi possível concluir a importação."); } finally { setImporting(false); }
   };

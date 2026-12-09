@@ -8,7 +8,7 @@ import { getRequestSession } from "../../lib/auth";
 import { canAccessSheet } from "../../lib/access-control";
 import { BANK_IMPORT_LEDGER_SHEET, ensureBankImportLedgerSheet, type BankImportEntry } from "../../lib/bank-import-ledger";
 import { bankImportKey } from "../../lib/bank-migration";
-import { preserveCashFlowOnFailure } from "../../lib/cash-flow";
+import { partitionCashFlowRecords, preserveCashFlowOnFailure, type CashFlowSourceRecord } from "../../lib/cash-flow";
 import { locateRecordById, recordVersion, recordVersionMatches } from "../../lib/record-concurrency";
 import { acquireLocalImportLock } from "../../lib/import-lock";
 import { fiscalIdentityFromRow } from "../../lib/fiscal-identity";
@@ -138,20 +138,26 @@ const syncCashFlow = async (spreadsheetId: string, headers: Record<string, strin
   const transfers = transferPage.rows;
   const header = (receive[0] ?? payable[0] ?? []).map(String);
   const months = ["JAN", "FEV", "MAR", "ABR", "MAI", "JUN", "JUL", "AGO", "SET", "OUT", "NOV", "DEZ"];
-  const transferRecords = transfers.slice(1).filter((row) => row.some((value) => value !== "" && value !== null)).map((row) => {
+  const transferRecords: CashFlowSourceRecord[] = transfers.slice(1).map((row, index) => ({ row, sourceRow: index + 2 })).filter(({ row }) => row.some((value) => value !== "" && value !== null)).map(({ row, sourceRow }) => {
     const date = financialDate(row[1]);
     const year = String(row[7] ?? date.slice(0, 4));
     const month = months[Number(date.slice(5, 7)) - 1] ?? "";
     const description = String(row[5] ?? "Transferência bancária");
     const incoming = /^\[entrada\]/i.test(description);
     const category = description.replace(/^\[(?:entrada|saída)\]\s*/i, "").split(" · ")[0] || "Transferências";
-    return ["", date, "Transferência", year, month, "Dronefy", "Empresa", incoming ? "Entrada por transferência" : "Saída por transferência", category, "Consolidado", description, String(row[6] ?? "Importação bancária"), String(row[2] ?? ""), String(row[3] ?? ""), row[4] ?? 0, "Concluída", year];
+    return { row: ["", date, "Transferência", year, month, "Dronefy", "Empresa", incoming ? "Entrada por transferência" : "Saída por transferência", category, "Consolidado", description, String(row[6] ?? "Importação bancária"), String(row[2] ?? ""), String(row[3] ?? ""), row[4] ?? 0, "Concluída", year], source: "Transferências", sourceRow };
   });
-  const records = [...receive.slice(1), ...payable.slice(1), ...transferRecords].filter((row) => row.some((value) => value !== "" && value !== null));
+  const sourceRecords: CashFlowSourceRecord[] = [
+    ...receive.slice(1).map((row, index) => ({ row, source: "Contas a Receber", sourceRow: index + 2 })),
+    ...payable.slice(1).map((row, index) => ({ row, source: "Contas a Pagar", sourceRow: index + 2 })),
+    ...transferRecords,
+  ].filter(({ row }) => row.some((value) => value !== "" && value !== null));
+  const partition = partitionCashFlowRecords(sourceRecords);
+  const records = partition.accepted.map(({ row }) => row);
   records.sort((a, b) => { const left = typeof a[1] === "number" ? a[1] : Date.parse(String(a[1] ?? "")) || 0; const right = typeof b[1] === "number" ? b[1] : Date.parse(String(b[1] ?? "")) || 0; return left - right || String(a[2] ?? "").localeCompare(String(b[2] ?? ""), "pt-BR"); });
   records.forEach((row, index) => { row[0] = String(index + 1); });
   const cashFlow = [header, ...records];
-  return preserveCashFlowOnFailure(previousPage.rows, cashFlow, async (next) => {
+  const synchronization = await preserveCashFlowOnFailure(previousPage.rows, cashFlow, async (next) => {
     const rowCount = Math.max(previousPage.rows.length, next.length, 1);
     const values = Array.from({ length: rowCount }, (_, rowIndex) => Array.from({ length: 17 }, (_, columnIndex) => next[rowIndex]?.[columnIndex] ?? ""));
     const write = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`, {
@@ -161,6 +167,11 @@ const syncCashFlow = async (spreadsheetId: string, headers: Record<string, strin
     });
     if (!write.ok) throw new Error("A nova projeção não pôde substituir a anterior.");
   });
+  if (synchronization.status === "updated" && partition.rejected.length) {
+    const examples = partition.rejected.slice(0, 3).map((issue) => `${issue.source}, linha ${issue.sourceRow}: ${issue.fields.join(", ")}`).join("; ");
+    synchronization.notice = `Fluxo de Caixa atualizado com os lançamentos válidos. ${partition.rejected.length} registro(s) antigo(s) incompleto(s) permaneceu(ram) na origem para conferência (${examples}).`;
+  }
+  return synchronization;
 };
 
 export async function POST(request: Request) {
@@ -370,19 +381,20 @@ export async function POST(request: Request) {
       const response = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, { method: "POST", headers, body: JSON.stringify({ requests: [{ deleteDimension: { range: { sheetId, dimension: "ROWS", startIndex: located.rowIndex - 1, endIndex: located.rowIndex } } }] }) });
       if (!response.ok) throw new Error("Não foi possível excluir o cadastro.");
     } else return NextResponse.json({ error: "Operação inválida." }, { status: 400 });
-    let cashFlow: string[][] | undefined, cashFlowStatus: "updated" | "stale" | undefined, cashFlowWarning: string | undefined;
+    let cashFlow: string[][] | undefined, cashFlowStatus: "updated" | "stale" | undefined, cashFlowWarning: string | undefined, cashFlowNotice: string | undefined;
     if (sheet === "Contas a Receber" || sheet === "Contas a Pagar" || sheet === "Transferências") {
       try {
         const synchronization = await syncCashFlow(spreadsheetId, headers);
         cashFlow = synchronization.rows;
         cashFlowStatus = synchronization.status;
         cashFlowWarning = synchronization.warning;
+        cashFlowNotice = synchronization.notice;
       } catch (error) {
         cashFlowStatus = "stale";
         cashFlowWarning = `O lançamento foi salvo, mas o fluxo de caixa continua mostrando a última atualização válida. ${error instanceof Error ? error.message : "Falha na sincronização."}`;
       }
     }
-    return NextResponse.json({ ok: true, code: generatedCode, imported, skipped, duplicates: skipped, rows: importedRows, row: savedRow, rowIndex: savedRowIndex, rowVersion: savedRow ? recordVersion(savedRow) : undefined, cashFlow, cashFlowStatus, cashFlowWarning });
+    return NextResponse.json({ ok: true, code: generatedCode, imported, skipped, duplicates: skipped, rows: importedRows, row: savedRow, rowIndex: savedRowIndex, rowVersion: savedRow ? recordVersion(savedRow) : undefined, cashFlow, cashFlowStatus, cashFlowWarning, cashFlowNotice });
     } finally {
       releaseImportLock?.();
     }

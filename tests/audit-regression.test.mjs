@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { parseBankCsv } from "../app/lib/bank-csv.ts";
 import { withLocalImportLock } from "../app/lib/import-lock.ts";
-import { preserveCashFlowOnFailure, validateCashFlowProjection } from "../app/lib/cash-flow.ts";
+import { normalizeCashFlowDate, partitionCashFlowRecords, preserveCashFlowOnFailure, validateCashFlowProjection } from "../app/lib/cash-flow.ts";
 import { legacyRecordVersion, locateRecordById, recordVersion, recordVersionMatches } from "../app/lib/record-concurrency.ts";
 import { sessionIsCurrent } from "../app/lib/session-revocation.ts";
 import { fiscalDocumentIdentity } from "../app/lib/fiscal-identity.ts";
@@ -105,6 +105,29 @@ test("fluxo de caixa continua rejeitando lançamento realmente incompleto", () =
     ["1", "", "Despesa", "2026", "DEZ", "Dronefy", "Empresa", "Despesa Fixa", "Administrativo", "Consolidado", "Água", "Dronefy", "Dronefy", "Fornecedor", "R$ 51,52", "Pago", "2026"],
   ];
   assert.throws(() => validateCashFlowProjection(projection), /linha 2/);
+});
+
+test("registro antigo incompleto não bloqueia os lançamentos válidos do fluxo de caixa", () => {
+  const valid = ["1", "08/12/2026", "Receita", "2026", "DEZ", "Dronefy", "Cliente", "Receita Serviço", "Serviços", "Consolidado", "Aplicação", "Cliente", "Cliente", "Dronefy", "R$ 1.494,82", "Recebido", "2026"];
+  const missingDate = ["TRF-IMP-000076", "", "Transferência", "", "", "Dronefy", "Empresa", "Saída por transferência", "Transferência bancária", "Consolidado", "Transferência bancária", "Controle Gerencial Financeiro — linha 88", "", "", "R$ 2.500,00", "Concluída", ""];
+  const invalidDateAndValue = ["2", "31/02/2026", "Despesa", "2026", "FEV", "Dronefy", "Empresa", "Despesa", "Outros", "Consolidado", "Teste", "Dronefy", "Dronefy", "Fornecedor", "-", "Pago", "2026"];
+  const result = partitionCashFlowRecords([
+    { row: valid, source: "Contas a Receber", sourceRow: 2 },
+    { row: missingDate, source: "Transferências", sourceRow: 77 },
+    { row: invalidDateAndValue, source: "Contas a Pagar", sourceRow: 10 },
+  ]);
+  assert.equal(result.accepted.length, 1);
+  assert.equal(result.accepted[0].row[1], "2026-12-08");
+  assert.equal(result.accepted[0].row[14], 1494.82);
+  assert.deepEqual(result.rejected[0], { source: "Transferências", sourceRow: 77, recordId: "TRF-IMP-000076", fields: ["data"] });
+  assert.deepEqual(result.rejected[1].fields, ["data", "valor"]);
+});
+
+test("datas do fluxo são validadas sem depender do fuso do servidor", () => {
+  assert.equal(normalizeCashFlowDate("2026-12-08"), "2026-12-08");
+  assert.equal(normalizeCashFlowDate("08/12/2026"), "2026-12-08");
+  assert.equal(normalizeCashFlowDate("31/02/2026"), null);
+  assert.equal(normalizeCashFlowDate(""), null);
 });
 
 test("edição concorrente detecta versão desatualizada por ID estável", () => {
