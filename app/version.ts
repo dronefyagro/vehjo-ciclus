@@ -1,7 +1,12 @@
 export const release = {
-  version: "VC 1.0.80",
+  version: "VC 1.0.81",
   releasedAt: "18/12/2026",
   improvements: [
+    "Extrato de Contas a Receber simplificado para leitura financeira profissional",
+    "Relatório de recebimentos limitado às dez informações gerenciais solicitadas",
+    "Data, exercício, categoria, centro de custo, contrato, empenho e pagador destacados",
+    "Valor, status e acumulado preservados com agrupamento por cliente",
+    "Tipografia e largura de impressão ampliadas para melhorar a legibilidade do PDF",
     "Tipo de Contrato incorporado aos lançamentos de Contas a Receber e Contas a Pagar",
     "Opções padronizadas Convênio DASA e Dronefy disponíveis no cadastro financeiro",
     "Novo campo acrescentado sem deslocar ou alterar os lançamentos existentes",

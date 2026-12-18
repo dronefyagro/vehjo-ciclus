@@ -280,7 +280,12 @@ test("oferece extratos completos de contas a receber e contas a pagar por partic
   assert.match(statements, /contractType === contractType/);
   assert.match(statements, /costCenter === costCenter/);
   assert.match(statements, /Acumulado/);
+  const receiveStatement = statements.slice(statements.indexOf("function ReceiveStatementTable"), statements.indexOf("function PayableStatementTable"));
+  for (const heading of ["Data", "Exercício", "Categoria contábil", "Centro de custo", "Tipo de contrato", "Empenho", "CC pagador", "Valor", "Status", "Acumulado"]) assert.match(receiveStatement, new RegExp(`>${heading}<`));
+  for (const removed of ["Documento", "Empresa", "Contabilidade", "Conta corrente", "Tipo contábil", "Relação do custo", "Comportamento", "Origem", "Destino"]) assert.doesNotMatch(receiveStatement, new RegExp(`>${removed}<`));
+  assert.match(statements, /receive-statement-table/);
   assert.match(styles, /@page financial-statement\{size:A4 landscape/);
+  assert.match(styles, /\.receive-statement-table\{min-width:1250px!important\}/);
   assert.match(dashboard, /\["Convênio DASA", "Dronefy"\]/);
   assert.match(sheets, /FINANCIAL_CONTRACT_TYPE_HEADER = "Tipo de Contrato"/);
   assert.match(sheets, /preferredIndex = 19/);
