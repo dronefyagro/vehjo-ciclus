@@ -1,7 +1,11 @@
 export const release = {
-  version: "VC 1.0.82",
+  version: "VC 1.0.83",
   releasedAt: "18/12/2026",
   improvements: [
+    "Dados e cabeçalhos do Extrato de Contas a Receber ampliados para 10 px",
+    "Título Extrato Financeiro ampliado para 14 px e Contas a Receber ajustado para 12 px",
+    "Escala tipográfica do agrupamento, identificação, indicadores e rodapé padronizada",
+    "Legibilidade do PDF aprimorada sem alterar os cálculos ou agrupamentos financeiros",
     "Cabeçalho do Extrato de Contas a Receber reorganizado em uma única faixa horizontal",
     "Período final passa a exibir a data corrente de Brasília em vez da palavra hoje",
     "Centro de custo e tipo de contrato mostram os valores presentes no relatório",
