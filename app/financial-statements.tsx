@@ -36,7 +36,9 @@ function PayableStatementTable({ grouped, total, count }: { grouped: GroupedStat
 }
 
 export default function FinancialStatements({ data }: { data: VehjoData }) {
+  const currentExerciseYear = saoPauloDate().slice(0, 4);
   const [kind, setKind] = useState<StatementKind>("receive");
+  const [year, setYear] = useState(currentExerciseYear);
   const [counterparty, setCounterparty] = useState("Todos");
   const [start, setStart] = useState("");
   const [end, setEnd] = useState("");
@@ -45,11 +47,13 @@ export default function FinancialStatements({ data }: { data: VehjoData }) {
   const [costCenter, setCostCenter] = useState("Todos");
   const [query, setQuery] = useState("");
   const records = useMemo(() => buildFinancialStatementRecords(data, kind), [data, kind]);
-  const counterparties = useMemo(() => [...new Set(records.map((record) => record.counterparty))].sort((a, b) => a.localeCompare(b, "pt-BR")), [records]);
-  const statuses = useMemo(() => [...new Set(records.map((record) => record.status).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt-BR")), [records]);
-  const contractTypes = useMemo(() => [...new Set(records.map((record) => record.contractType).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt-BR")), [records]);
-  const costCenters = useMemo(() => [...new Set(records.map((record) => record.costCenter).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt-BR")), [records]);
-  const filtered = useMemo(() => records.filter((record) => (
+  const years = useMemo(() => [...new Set([currentExerciseYear, ...records.map((record) => record.exerciseYear || record.date.slice(0, 4)).filter(Boolean)])].sort((a, b) => b.localeCompare(a, "pt-BR")), [records, currentExerciseYear]);
+  const recordsInYear = useMemo(() => records.filter((record) => year === "Todos" || (record.exerciseYear || record.date.slice(0, 4)) === year), [records, year]);
+  const counterparties = useMemo(() => [...new Set(recordsInYear.map((record) => record.counterparty))].sort((a, b) => a.localeCompare(b, "pt-BR")), [recordsInYear]);
+  const statuses = useMemo(() => [...new Set(recordsInYear.map((record) => record.status).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt-BR")), [recordsInYear]);
+  const contractTypes = useMemo(() => [...new Set(recordsInYear.map((record) => record.contractType).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt-BR")), [recordsInYear]);
+  const costCenters = useMemo(() => [...new Set(recordsInYear.map((record) => record.costCenter).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt-BR")), [recordsInYear]);
+  const filtered = useMemo(() => recordsInYear.filter((record) => (
     (counterparty === "Todos" || record.counterparty === counterparty)
     && (!start || (record.date && record.date >= start))
     && (!end || (record.date && record.date <= end))
@@ -57,7 +61,7 @@ export default function FinancialStatements({ data }: { data: VehjoData }) {
     && (contractType === "Todos" || record.contractType === contractType)
     && (costCenter === "Todos" || record.costCenter === costCenter)
     && (!query || Object.values(record).some((value) => normalizeStatementText(value).includes(normalizeStatementText(query))))
-  )), [records, counterparty, start, end, status, contractType, costCenter, query]);
+  )), [recordsInYear, counterparty, start, end, status, contractType, costCenter, query]);
   const grouped = useMemo(() => {
     const result = new Map<string, StatementRecord[]>();
     for (const record of filtered) {
@@ -71,16 +75,19 @@ export default function FinancialStatements({ data }: { data: VehjoData }) {
   const outstanding = total - realized;
   const label = kind === "receive" ? "Contas a Receber" : "Contas a Pagar";
   const personLabel = kind === "receive" ? "Cliente / pagador" : "Fornecedor / beneficiário";
-  const periodLabel = start || end ? `${start ? brazilianDate(start) : "início"} a ${brazilianDate(end || saoPauloDate())}` : "Todo o período";
+  const periodStart = start || (year !== "Todos" ? `${year}-01-01` : "");
+  const periodEnd = end || (year !== "Todos" ? (year === currentExerciseYear ? saoPauloDate() : `${year}-12-31`) : "");
+  const periodLabel = periodStart || periodEnd ? `${periodStart ? brazilianDate(periodStart) : "início"} a ${periodEnd ? brazilianDate(periodEnd) : brazilianDate(saoPauloDate())}` : "Todo o período";
   const generatedAt = new Date().toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Sao_Paulo" });
   const displayedContractTypes = contractType === "Todos" ? listedValues(filtered.map((record) => record.contractType)) : contractType;
   const displayedCostCenters = costCenter === "Todos" ? listedValues(filtered.map((record) => record.costCenter)) : costCenter;
 
   return <div className="module-page financial-statements-page">
     <div className="module-intro statement-screen-header"><div className="module-title"><span className="module-icon">R$</span><div><span>CENTRAL DE RELATÓRIOS</span><h2>Extratos financeiros</h2><p>Movimentações completas por cliente, pagador, fornecedor ou beneficiário</p></div></div><button className="primary-action" onClick={() => window.print()}>Salvar em PDF</button></div>
-    <div className="statement-type-selector" role="tablist" aria-label="Tipo de extrato financeiro"><button type="button" role="tab" aria-selected={kind === "receive"} className={kind === "receive" ? "active" : ""} onClick={() => { setKind("receive"); setCounterparty("Todos"); setStatus("Todos"); setContractType("Todos"); setCostCenter("Todos"); }}>Extrato de Contas a Receber</button><button type="button" role="tab" aria-selected={kind === "payable"} className={kind === "payable" ? "active" : ""} onClick={() => { setKind("payable"); setCounterparty("Todos"); setStatus("Todos"); setContractType("Todos"); setCostCenter("Todos"); }}>Extrato de Contas a Pagar</button></div>
+    <div className="statement-type-selector" role="tablist" aria-label="Tipo de extrato financeiro"><button type="button" role="tab" aria-selected={kind === "receive"} className={kind === "receive" ? "active" : ""} onClick={() => { setKind("receive"); setYear(currentExerciseYear); setCounterparty("Todos"); setStart(""); setEnd(""); setStatus("Todos"); setContractType("Todos"); setCostCenter("Todos"); setQuery(""); }}>Extrato de Contas a Receber</button><button type="button" role="tab" aria-selected={kind === "payable"} className={kind === "payable" ? "active" : ""} onClick={() => { setKind("payable"); setYear(currentExerciseYear); setCounterparty("Todos"); setStart(""); setEnd(""); setStatus("Todos"); setContractType("Todos"); setCostCenter("Todos"); setQuery(""); }}>Extrato de Contas a Pagar</button></div>
     <div className="statement-filters">
       <label><span>{personLabel}</span><select value={counterparty} onChange={(event) => setCounterparty(event.target.value)}><option>Todos</option>{counterparties.map((item) => <option key={item}>{item}</option>)}</select></label>
+      <label><span>Ano</span><select value={year} onChange={(event) => { setYear(event.target.value); setCounterparty("Todos"); setStatus("Todos"); setContractType("Todos"); setCostCenter("Todos"); }}><option value="Todos">Todos</option>{years.map((item) => <option key={item}>{item}</option>)}</select></label>
       <label><span>Data inicial</span><input type="date" value={start} onChange={(event) => setStart(event.target.value)}/></label>
       <label><span>Data final</span><input type="date" value={end} onChange={(event) => setEnd(event.target.value)}/></label>
       <label><span>Status</span><select value={status} onChange={(event) => setStatus(event.target.value)}><option>Todos</option>{statuses.map((item) => <option key={item}>{item}</option>)}</select></label>

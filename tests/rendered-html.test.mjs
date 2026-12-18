@@ -279,6 +279,11 @@ test("oferece extratos financeiros profissionais por cliente e fornecedor", asyn
   assert.match(statements, /Tipo de Contrato/);
   assert.match(statements, /contractType === contractType/);
   assert.match(statements, /costCenter === costCenter/);
+  assert.match(statements, /const \[year, setYear\] = useState\(currentExerciseYear\)/);
+  assert.match(statements, /record\.exerciseYear \|\| record\.date\.slice\(0, 4\)/);
+  assert.match(statements, /<span>Ano<\/span><select value=\{year\}/);
+  assert.match(statements, /setYear\(currentExerciseYear\)/);
+  assert.match(statements, /year === currentExerciseYear \? saoPauloDate\(\)/);
   assert.match(statements, /Acumulado/);
   const receiveStatement = statements.slice(statements.indexOf("function ReceiveStatementTable"), statements.indexOf("function PayableStatementTable"));
   for (const heading of ["Data", "Exercício", "Categoria contábil", "Centro de custo", "Tipo de contrato", "Empenho", "CC pagador", "Valor", "Status", "Acumulado"]) assert.match(receiveStatement, new RegExp(`>${heading}<`));
@@ -288,7 +293,7 @@ test("oferece extratos financeiros profissionais por cliente e fornecedor", asyn
   assert.match(statements, /\{brl\(groupTotal\)\} - \{rows\.length\} lançamento\(s\)/);
   assert.match(statements, /displayedCostCenters/);
   assert.match(statements, /displayedContractTypes/);
-  assert.match(statements, /brazilianDate\(end \|\| saoPauloDate\(\)\)/);
+  assert.match(statements, /const periodEnd = end \|\| \(year !== "Todos"/);
   assert.match(statements, /kind === "receive" \? "Clientes" : "Fornecedores"/);
   assert.match(statements, /statement-title/);
   assert.match(styles, /@page financial-statement\{size:A4 landscape/);

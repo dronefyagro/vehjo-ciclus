@@ -1,7 +1,11 @@
 export const release = {
-  version: "VC 1.0.83",
+  version: "VC 1.0.84",
   releasedAt: "18/12/2026",
   improvements: [
+    "Filtro de ano incorporado aos extratos de Contas a Receber e Contas a Pagar",
+    "Relatórios financeiros passam a abrir automaticamente no exercício corrente de Brasília",
+    "Clientes, fornecedores, status, contratos e centros de custo recalculados conforme o ano selecionado",
+    "Período do cabeçalho preenchido automaticamente do início do exercício até a data atual",
     "Dados e cabeçalhos do Extrato de Contas a Receber ampliados para 10 px",
     "Título Extrato Financeiro ampliado para 14 px e Contas a Receber ajustado para 12 px",
     "Escala tipográfica do agrupamento, identificação, indicadores e rodapé padronizada",
