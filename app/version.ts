@@ -1,7 +1,9 @@
 export const release = {
-  version: "VC 1.0.84",
+  version: "VC 1.0.85",
   releasedAt: "18/12/2026",
   improvements: [
+    "Nome, total e quantidade do agrupamento por cliente ampliados de 8 px para 10 px",
+    "Hierarquia visual do extrato preservada com maior legibilidade dos subtotais",
     "Filtro de ano incorporado aos extratos de Contas a Receber e Contas a Pagar",
     "Relatórios financeiros passam a abrir automaticamente no exercício corrente de Brasília",
     "Clientes, fornecedores, status, contratos e centros de custo recalculados conforme o ano selecionado",

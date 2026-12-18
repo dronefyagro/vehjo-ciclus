@@ -304,6 +304,7 @@ test("oferece extratos financeiros profissionais por cliente e fornecedor", asyn
   assert.match(styles, /\.receive-statement-document \.statement-title small\{font-size:14px!important\}/);
   assert.match(styles, /\.receive-statement-document \.statement-title h3\{font-size:12px!important\}/);
   assert.match(styles, /\.receive-statement-document \.statement-company strong\{font-size:17px!important\}/);
+  assert.match(styles, /\.receive-statement-document \.receive-statement-table \.statement-group td,\.receive-statement-document \.statement-group strong,\.receive-statement-document \.statement-group span\{font-size:10px!important\}/);
   assert.match(dashboard, /\["Convênio DASA", "Dronefy"\]/);
   assert.match(sheets, /FINANCIAL_CONTRACT_TYPE_HEADER = "Tipo de Contrato"/);
   assert.match(sheets, /preferredIndex = 19/);
