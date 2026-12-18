@@ -27,6 +27,7 @@ export type StatementRecord = {
 };
 
 export const normalizeStatementText = (value: unknown) => String(value ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim().toLocaleLowerCase("pt-BR");
+export const receiveStatementClientName = (value: string) => value.replace(/\s+-\s+(?=(?:arr\.?|faz\.?|fazenda)(?:\s|$)).*$/iu, "").trim() || value;
 
 export const statementFinancialNumber = (value: unknown) => {
   const raw = String(value ?? "").replace(/\s|\u00a0/g, "").replace(/R\$/gi, "");

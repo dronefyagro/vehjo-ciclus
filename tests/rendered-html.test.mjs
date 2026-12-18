@@ -267,7 +267,7 @@ test("oferece análise automática de despesas com recorrência e Pareto", async
   assert.match(expenseAnalysis, /Alimentação/);
 });
 
-test("oferece extratos completos de contas a receber e contas a pagar por participante", async () => {
+test("oferece extratos financeiros profissionais por cliente e fornecedor", async () => {
   const [dashboard, statements, styles, sheets, records] = await Promise.all([read("app/dashboard-client.tsx"), read("app/financial-statements.tsx"), read("app/enhancements.css"), read("app/lib/google-sheets.ts"), read("app/api/records/route.ts")]);
   assert.match(dashboard, /active === "Relatórios Financeiro" \? <FinancialStatements/);
   assert.match(statements, /Extrato de Contas a Receber/);
@@ -284,8 +284,17 @@ test("oferece extratos completos de contas a receber e contas a pagar por partic
   for (const heading of ["Data", "Exercício", "Categoria contábil", "Centro de custo", "Tipo de contrato", "Empenho", "CC pagador", "Valor", "Status", "Acumulado"]) assert.match(receiveStatement, new RegExp(`>${heading}<`));
   for (const removed of ["Documento", "Empresa", "Contabilidade", "Conta corrente", "Tipo contábil", "Relação do custo", "Comportamento", "Origem", "Destino"]) assert.doesNotMatch(receiveStatement, new RegExp(`>${removed}<`));
   assert.match(statements, /receive-statement-table/);
+  assert.match(statements, /receiveStatementClientName\(record\.counterparty\)/);
+  assert.match(statements, /\{brl\(groupTotal\)\} - \{rows\.length\} lançamento\(s\)/);
+  assert.match(statements, /displayedCostCenters/);
+  assert.match(statements, /displayedContractTypes/);
+  assert.match(statements, /brazilianDate\(end \|\| saoPauloDate\(\)\)/);
+  assert.match(statements, /kind === "receive" \? "Clientes" : "Fornecedores"/);
+  assert.match(statements, /statement-title/);
   assert.match(styles, /@page financial-statement\{size:A4 landscape/);
   assert.match(styles, /\.receive-statement-table\{min-width:1250px!important\}/);
+  assert.match(styles, /\.receive-statement-document,\.receive-statement-document \*\{color:#000!important\}/);
+  assert.match(styles, /\.statement-identification\{grid-template-columns:1\.25fr 1fr 1\.35fr 1fr \.7fr\}/);
   assert.match(dashboard, /\["Convênio DASA", "Dronefy"\]/);
   assert.match(sheets, /FINANCIAL_CONTRACT_TYPE_HEADER = "Tipo de Contrato"/);
   assert.match(sheets, /preferredIndex = 19/);

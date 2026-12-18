@@ -1,7 +1,15 @@
 export const release = {
-  version: "VC 1.0.81",
+  version: "VC 1.0.82",
   releasedAt: "18/12/2026",
   improvements: [
+    "Cabeçalho do Extrato de Contas a Receber reorganizado em uma única faixa horizontal",
+    "Período final passa a exibir a data corrente de Brasília em vez da palavra hoje",
+    "Centro de custo e tipo de contrato mostram os valores presentes no relatório",
+    "Título Extrato Financeiro - Contas a Receber centralizado e proporcional",
+    "Participantes renomeados para Clientes no resumo financeiro",
+    "Lançamentos de diferentes fazendas consolidados pelo cliente principal",
+    "Total financeiro e quantidade de lançamentos exibidos no agrupamento de cada cliente",
+    "Tipografia do Extrato de Contas a Receber padronizada integralmente em preto",
     "Extrato de Contas a Receber simplificado para leitura financeira profissional",
     "Relatório de recebimentos limitado às dez informações gerenciais solicitadas",
     "Data, exercício, categoria, centro de custo, contrato, empenho e pagador destacados",

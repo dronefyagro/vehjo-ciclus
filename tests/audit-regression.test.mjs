@@ -12,7 +12,7 @@ import { BANK_STATEMENT_MAX_FILE_BYTES, FISCAL_DOCUMENT_MAX_FILE_BYTES, uploadWi
 import { classificationAppliesTo, clearDependentClassificationValues, localizedNumbersEqual, normalizeFinancialAmount, orderedFinancialFieldIndexes, previousClassificationFields } from "../app/lib/financial-form.ts";
 import { canAccessModule } from "../app/lib/access-control.ts";
 import { matchesRecoveryPassword, matchesStoredPassword } from "../app/lib/platform-password.ts";
-import { buildFinancialStatementRecords, statementSettled } from "../app/lib/financial-statements.ts";
+import { buildFinancialStatementRecords, receiveStatementClientName, statementSettled } from "../app/lib/financial-statements.ts";
 
 test("valores financeiros brasileiros são normalizados igualmente em contas a pagar e receber", () => {
   assert.equal(normalizeFinancialAmount("R$ 2.461,40"), "2461.4");
@@ -148,6 +148,13 @@ test("extratos financeiros agrupam receber por cliente e pagar por fornecedor", 
   assert.equal(payable[0].value, 592.1);
   assert.equal(payable[0].contractType, "Dronefy");
   assert.equal(statementSettled(payable[0].status, "payable"), false);
+});
+
+test("extrato de contas a receber consolida fazendas no cliente principal", () => {
+  assert.equal(receiveStatementClientName("Airson Eugênio de Freitas - Arr. Nova América"), "Airson Eugênio de Freitas");
+  assert.equal(receiveStatementClientName("Airson Eugênio de Freitas - Faz. Boa Esperança"), "Airson Eugênio de Freitas");
+  assert.equal(receiveStatementClientName("DASA - Destilaria Álcool Serra dos Aimorés S/A - Faz. Dasa III"), "DASA - Destilaria Álcool Serra dos Aimorés S/A");
+  assert.equal(receiveStatementClientName("Cliente sem fazenda"), "Cliente sem fazenda");
 });
 
 test("edição concorrente detecta versão desatualizada por ID estável", () => {
