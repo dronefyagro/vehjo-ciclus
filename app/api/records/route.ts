@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { ensureFinancialClassificationsSheet, getAccessToken, SHEET_NAMES } from "../../lib/google-sheets";
+import { ensureFinancialClassificationsSheet, ensureFinancialContractTypeColumns, getAccessToken, SHEET_NAMES } from "../../lib/google-sheets";
 import { readSheetRowsPaginated } from "../../lib/sheet-pagination";
 import { FINANCIAL_CLASSIFICATIONS_SHEET } from "../../lib/financial-classifications";
 import { INVOICE_ANALYSIS_HEADERS, INVOICE_ANALYSIS_SHEET } from "../../lib/invoice-analysis";
@@ -200,6 +200,7 @@ export async function POST(request: Request) {
     const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
     if (sheet === FINANCIAL_CLASSIFICATIONS_SHEET) await ensureFinancialClassificationsSheet(spreadsheetId, headers);
     if (sheet === INVOICE_ANALYSIS_SHEET) await ensureInvoiceAnalysisSheet(spreadsheetId, headers);
+    if (sheet === "Contas a Receber" || sheet === "Contas a Pagar") await ensureFinancialContractTypeColumns(spreadsheetId, headers);
     const releaseImportLock = action === "bulk-create" && bankImports?.length ? await acquireLocalImportLock(`${spreadsheetId}:${sheet}`) : undefined;
     try {
 
@@ -224,7 +225,7 @@ export async function POST(request: Request) {
       const financialSheet = sheet === "Contas a Receber" || sheet === "Contas a Pagar";
       const bankLedgerTarget = financialSheet || sheet === "Transferências";
       const invoiceSheet = sheet === "Notas Fiscais";
-      const codeRange = encodeURIComponent(`'${sheet}'!A2:${financialSheet ? "S" : sheet === "Transferências" ? "H" : invoiceSheet ? "Z" : "A"}`);
+      const codeRange = encodeURIComponent(`'${sheet}'!A2:${financialSheet ? "T" : sheet === "Transferências" ? "H" : invoiceSheet ? "Z" : "A"}`);
       const codeResponse = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${codeRange}`, { headers });
       if (!codeResponse.ok) throw new Error("Não foi possível conferir os códigos e duplicidades existentes.");
       const codeData = await codeResponse.json() as { values?: string[][] };

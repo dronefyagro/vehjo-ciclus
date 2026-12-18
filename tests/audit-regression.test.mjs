@@ -132,18 +132,21 @@ test("datas do fluxo são validadas sem depender do fuso do servidor", () => {
 });
 
 test("extratos financeiros agrupam receber por cliente e pagar por fornecedor", () => {
-  const headers = ["Sequência", "Data", "Contabilidade", "Ano", "Mês", "Empresa", "Conta Corrente", "Tipo Contábil", "Categoria Contábil", "Centro de Custo", "Empenho", "Origem", "CC Pagador", "Destino", "Valor", "Status", "Ano de Exercício"];
+  const headers = ["Sequência", "Data", "Contabilidade", "Ano", "Mês", "Empresa", "Conta Corrente", "Tipo Contábil", "Categoria Contábil", "Centro de Custo", "Empenho", "Origem", "CC Pagador", "Destino", "Valor", "Status", "Ano de Exercício", "Relação do Custo", "Comportamento do Custo", "Tipo de Contrato"];
   const data = { connected: true, updatedAt: "2026-12-09", sheets: {
-    "Contas a Receber": [headers, ["1", "09/12/2026", "Receita", "2026", "DEZ", "Dronefy", "Cliente", "Receita Serviço", "Monitoramento", "Operação", "Contrato", "Dronefy", "Cliente Alfa", "Dronefy", "R$ 1.494,82", "Recebido", "2026"]],
-    "Contas a Pagar": [headers, ["2", "2026-12-09", "Despesa", "2026", "DEZ", "Dronefy", "Empresa", "Despesa Fixa", "Administrativo", "Sede", "Energia", "Dronefy", "Dronefy", "Fornecedor Beta", "R$ 592,10", "A pagar", "2026"]],
+    "Contas a Receber": [headers, ["1", "09/12/2026", "Receita", "2026", "DEZ", "Dronefy", "Cliente", "Receita Serviço", "Monitoramento", "Operação", "Contrato", "Dronefy", "Cliente Alfa", "Dronefy", "R$ 1.494,82", "Recebido", "2026", "Direto", "Variável", "Convênio DASA"]],
+    "Contas a Pagar": [headers, ["2", "2026-12-09", "Despesa", "2026", "DEZ", "Dronefy", "Empresa", "Despesa Fixa", "Administrativo", "Sede", "Energia", "Dronefy", "Dronefy", "Fornecedor Beta", "R$ 592,10", "A pagar", "2026", "Indireto", "Fixo", "Dronefy"]],
   } };
   const receive = buildFinancialStatementRecords(data, "receive"), payable = buildFinancialStatementRecords(data, "payable");
   assert.equal(receive[0].counterparty, "Cliente Alfa");
   assert.equal(receive[0].date, "2026-12-09");
   assert.equal(receive[0].value, 1494.82);
+  assert.equal(receive[0].contractType, "Convênio DASA");
+  assert.equal(receive[0].costCenter, "Operação");
   assert.equal(statementSettled(receive[0].status, "receive"), true);
   assert.equal(payable[0].counterparty, "Fornecedor Beta");
   assert.equal(payable[0].value, 592.1);
+  assert.equal(payable[0].contractType, "Dronefy");
   assert.equal(statementSettled(payable[0].status, "payable"), false);
 });
 

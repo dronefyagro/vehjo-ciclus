@@ -457,6 +457,7 @@ function Module({ title, data, onChange, initialQuery }: { title: string; data: 
     if (bankAccountModule) return [];
     if (lower === "status" && title === "Contas a Pagar") return ["A pagar", "Pago"];
     if (lower === "status" && title === "Contas a Receber") return ["A Receber", "Recebido", "Atrasado"];
+    if (financialModule && lower === "tipo de contrato") return ["Convênio DASA", "Dronefy"];
     if (title === FINANCIAL_CLASSIFICATIONS_SHEET && lower === "aplicação") return ["Ambos", "Contas a Pagar", "Contas a Receber"];
     if (title === FINANCIAL_CLASSIFICATIONS_SHEET && lower === "status") return ["Ativo", "Inativo"];
     const configured = configRows.filter((row) => String(row[0] ?? "").toLocaleLowerCase("pt-BR").includes(lower)).map((row) => row[1]).filter(Boolean);
@@ -517,7 +518,7 @@ function Settings({ data }: { data: VehjoData }) {
   return <div className="module-page">
     <div className="module-intro"><div className="module-title"><span className="module-icon"><Icon name="settings"/></span><div><span>ADMINISTRAÇÃO</span><h2>Configurações</h2><p>Preferências gerais e informações da plataforma</p></div></div></div>
     <div className="settings-grid">
-      <section className="card release-card"><div className="release-heading"><div><span>VERSÃO ATUAL</span><h3>{release.version}</h3><p>Publicada em {release.releasedAt}</p></div><Image src="/ciclus-symbol.svg" alt="Ciclus" width={72} height={72}/></div><h4>Melhorias desta versão</h4><ul>{release.improvements.map((item) => <li key={item}><span>✓</span>{item}</li>)}</ul><div className="next-release"><span>Próxima versão planejada</span><strong>VC 1.0.80</strong></div></section>
+      <section className="card release-card"><div className="release-heading"><div><span>VERSÃO ATUAL</span><h3>{release.version}</h3><p>Publicada em {release.releasedAt}</p></div><Image src="/ciclus-symbol.svg" alt="Ciclus" width={72} height={72}/></div><h4>Melhorias desta versão</h4><ul>{release.improvements.map((item) => <li key={item}><span>✓</span>{item}</li>)}</ul><div className="next-release"><span>Próxima versão planejada</span><strong>VC 1.0.81</strong></div></section>
       <section className="card system-card"><span>INFORMAÇÕES DO SISTEMA</span><h3>VEJHO Ciclus</h3><dl><div><dt>Ambiente</dt><dd>Dronefy Agro</dd></div><div><dt>Situação</dt><dd className="online">Operacional</dd></div><div><dt>Módulos ativos</dt><dd>{Object.keys(data.sheets).length}</dd></div><div><dt>Atualizações</dt><dd>Progressivas</dd></div></dl></section>
     </div>
   </div>;

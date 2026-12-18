@@ -268,7 +268,7 @@ test("oferece análise automática de despesas com recorrência e Pareto", async
 });
 
 test("oferece extratos completos de contas a receber e contas a pagar por participante", async () => {
-  const [dashboard, statements, styles] = await Promise.all([read("app/dashboard-client.tsx"), read("app/financial-statements.tsx"), read("app/enhancements.css")]);
+  const [dashboard, statements, styles, sheets, records] = await Promise.all([read("app/dashboard-client.tsx"), read("app/financial-statements.tsx"), read("app/enhancements.css"), read("app/lib/google-sheets.ts"), read("app/api/records/route.ts")]);
   assert.match(dashboard, /active === "Relatórios Financeiro" \? <FinancialStatements/);
   assert.match(statements, /Extrato de Contas a Receber/);
   assert.match(statements, /Extrato de Contas a Pagar/);
@@ -276,8 +276,15 @@ test("oferece extratos completos de contas a receber e contas a pagar por partic
   assert.match(statements, /Fornecedor \/ beneficiário/);
   assert.match(statements, /Salvar em PDF/);
   assert.match(statements, /Centro de custo/);
+  assert.match(statements, /Tipo de Contrato/);
+  assert.match(statements, /contractType === contractType/);
+  assert.match(statements, /costCenter === costCenter/);
   assert.match(statements, /Acumulado/);
   assert.match(styles, /@page financial-statement\{size:A4 landscape/);
+  assert.match(dashboard, /\["Convênio DASA", "Dronefy"\]/);
+  assert.match(sheets, /FINANCIAL_CONTRACT_TYPE_HEADER = "Tipo de Contrato"/);
+  assert.match(sheets, /preferredIndex = 19/);
+  assert.match(records, /financialSheet \? "T"/);
 });
 
 test("mantém os nomes das colunas visíveis nos grids financeiros", async () => {

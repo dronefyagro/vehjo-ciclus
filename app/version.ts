@@ -1,7 +1,12 @@
 export const release = {
-  version: "VC 1.0.79",
-  releasedAt: "09/12/2026",
+  version: "VC 1.0.80",
+  releasedAt: "18/12/2026",
   improvements: [
+    "Tipo de Contrato incorporado aos lançamentos de Contas a Receber e Contas a Pagar",
+    "Opções padronizadas Convênio DASA e Dronefy disponíveis no cadastro financeiro",
+    "Novo campo acrescentado sem deslocar ou alterar os lançamentos existentes",
+    "Relatórios financeiros filtráveis por Tipo de Contrato e Centro de Custo",
+    "Tipo de Contrato exibido no detalhamento dos extratos de receber e pagar",
     "Novos extratos financeiros de Contas a Receber e Contas a Pagar por participante",
     "Filtros por cliente, pagador, fornecedor, beneficiário, período, status e pesquisa livre",
     "Informações contábeis, categorias, centros de custo, empenhos, origem e destino reunidas no relatório",

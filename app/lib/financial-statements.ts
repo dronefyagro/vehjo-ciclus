@@ -22,6 +22,7 @@ export type StatementRecord = {
   status: string;
   costRelation: string;
   costBehavior: string;
+  contractType: string;
   counterparty: string;
 };
 
@@ -82,6 +83,7 @@ export const buildFinancialStatementRecords = (data: VehjoData, kind: StatementK
       status: valueAt(row, headers, "Status"),
       costRelation: valueAt(row, headers, "Relação do Custo"),
       costBehavior: valueAt(row, headers, "Comportamento do Custo"),
+      contractType: valueAt(row, headers, "Tipo de Contrato"),
       counterparty: counterparty || "Não identificado",
     };
   });

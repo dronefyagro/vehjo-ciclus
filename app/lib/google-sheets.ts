@@ -40,6 +40,52 @@ export const SHEET_NAMES = [
   INVOICE_ANALYSIS_SHEET,
 ] as const;
 
+export const FINANCIAL_SHEETS = ["Contas a Receber", "Contas a Pagar"] as const;
+export const FINANCIAL_CONTRACT_TYPE_HEADER = "Tipo de Contrato";
+
+const sheetColumn = (index: number) => {
+  let value = index + 1, result = "";
+  while (value > 0) {
+    const remainder = (value - 1) % 26;
+    result = String.fromCharCode(65 + remainder) + result;
+    value = Math.floor((value - 1) / 26);
+  }
+  return result;
+};
+
+const normalizedHeader = (value: unknown) => String(value ?? "")
+  .normalize("NFD")
+  .replace(/[\u0300-\u036f]/g, "")
+  .trim()
+  .toLocaleLowerCase("pt-BR");
+
+export async function ensureFinancialContractTypeColumns(
+  spreadsheetId: string,
+  headers: Record<string, string>,
+) {
+  await Promise.all(FINANCIAL_SHEETS.map(async (sheet) => {
+    const headerRange = encodeURIComponent(`'${sheet}'!A1:Z1`);
+    const response = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${headerRange}?valueRenderOption=FORMATTED_VALUE`,
+      { headers, cache: "no-store" },
+    );
+    if (!response.ok) throw new Error(`Não foi possível conferir a estrutura de ${sheet}.`);
+    const body = await response.json() as { values?: string[][] };
+    const currentHeaders = body.values?.[0] ?? [];
+    if (currentHeaders.some((header) => normalizedHeader(header) === normalizedHeader(FINANCIAL_CONTRACT_TYPE_HEADER))) return;
+
+    const preferredIndex = 19; // Coluna T: preserva as 19 colunas financeiras existentes.
+    const lastUsedIndex = currentHeaders.reduce((last, header, index) => String(header ?? "").trim() ? index : last, -1);
+    const targetIndex = currentHeaders[preferredIndex] ? lastUsedIndex + 1 : preferredIndex;
+    const targetRange = encodeURIComponent(`'${sheet}'!${sheetColumn(targetIndex)}1`);
+    const write = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${targetRange}?valueInputOption=RAW`,
+      { method: "PUT", headers, body: JSON.stringify({ values: [[FINANCIAL_CONTRACT_TYPE_HEADER]] }) },
+    );
+    if (!write.ok) throw new Error(`Não foi possível adicionar ${FINANCIAL_CONTRACT_TYPE_HEADER} em ${sheet}.`);
+  }));
+}
+
 const b64url = (value: string | Buffer) =>
   Buffer.from(value)
     .toString("base64")
@@ -149,10 +195,14 @@ export async function getVehjoData(): Promise<VehjoData> {
 
   try {
     const token = await getAccessToken();
-    await ensureFinancialClassificationsSheet(spreadsheetId, {
+    const writeHeaders = {
       authorization: `Bearer ${token}`,
       "content-type": "application/json",
-    });
+    };
+    await Promise.all([
+      ensureFinancialClassificationsSheet(spreadsheetId, writeHeaders),
+      ensureFinancialContractTypeColumns(spreadsheetId, writeHeaders),
+    ]);
     const requiredSheets = SHEET_NAMES.filter((name) => name !== INVOICE_ANALYSIS_SHEET);
     const sheets: Record<string, SheetRow[]> = {};
     const warnings: string[] = [];
